@@ -256,10 +256,16 @@
     }
     if (e.key === "Escape" && !e.defaultPrevented) {
       e.preventDefault();
-      getCurrentWindow()
-        .hide()
-        .catch((err) => console.warn("partimer: hide", err));
+      closeWindow();
     }
+  }
+
+  /** Esc and the × button: hide the panel only. Timing goes on, and the fields' text is
+   * already with the backend (set_draft), so it is there when the panel comes back. */
+  function closeWindow() {
+    getCurrentWindow()
+      .hide()
+      .catch((err) => console.warn("partimer: hide", err));
   }
 
   onMount(() => {
@@ -338,13 +344,22 @@
       </div>
     {/if}
 
-    <ProjectPicker
-      groups={panel.groups}
-      selectedId={panel.selectedProjectId}
-      disabled={busy}
-      onpick={pick}
-      onadd={addProject}
-    />
+    <div class="top">
+      <ProjectPicker
+        groups={panel.groups}
+        selectedId={panel.selectedProjectId}
+        disabled={busy}
+        onpick={pick}
+        onadd={addProject}
+      />
+      <button
+        type="button"
+        class="hide-window"
+        aria-label="關閉視窗（計時不會停止）"
+        title="關閉視窗（計時不會停止，Esc 也可以）"
+        onclick={closeWindow}>×</button
+      >
+    </div>
 
     <div class="clock" class:paused={panel.status === "paused"} aria-label="已計時">
       {#if panel.status === "paused"}<span class="pause-mark">⏸</span>{/if}{formatHms(elapsed)}
@@ -457,6 +472,32 @@
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
+  }
+  .top {
+    display: flex;
+    align-items: flex-start;
+    gap: 4px;
+  }
+  .top > :global(.picker) {
+    flex: 1;
+    min-width: 0;
+  }
+  .hide-window {
+    flex: none;
+    width: 28px;
+    height: 28px;
+    border: none;
+    border-radius: 6px;
+    background: none;
+    color: var(--muted);
+    font-size: 1.3rem;
+    line-height: 1;
+    padding: 0;
+    cursor: pointer;
+  }
+  .hide-window:hover {
+    background: var(--line);
+    color: inherit;
   }
   .close {
     flex: none;

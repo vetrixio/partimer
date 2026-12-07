@@ -206,6 +206,11 @@ fn build_widget(app: &AppHandle, saved: Option<PhysicalPosition<i32>>) -> tauri:
         .always_on_top(true)
         .skip_taskbar(true)
         .focused(false)
+        // Linux: `focused(false)` only covers the first map; after its first draw the window
+        // would accept focus again, and GNOME (seen on GNOME 50 / Xwayland) then makes the
+        // clock the active window on a click. It must never take focus from what the user
+        // types; clicks and dragging do not need it.
+        .focusable(!cfg!(target_os = "linux"))
         .visible_on_all_workspaces(true)
         // macOS: the first click on the inactive clock reaches the page (toggles the panel)
         // instead of only activating the window.
