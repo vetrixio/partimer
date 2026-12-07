@@ -90,7 +90,16 @@ xattr -dr com.apple.quarantine "/Applications/打工人計時器.app"
 
 ## 用指令操作（給腳本與 bot）
 
-`partimer` 後面加指令就不會打開 app，而是在終端機做事後結束，適合腳本或打卡 bot 使用（Ubuntu 的指令是 `partimer`；macOS 是 `/Applications/打工人計時器.app/Contents/MacOS/partimer`；Windows 是安裝資料夾裡的 `partimer.exe`）。
+`partimer` 後面加指令就不會打開 app，而是在終端機做事後結束，適合腳本或打卡 bot 使用。指令的寫法依安裝方式而定：
+
+| 安裝方式 | 指令 |
+|---|---|
+| Ubuntu `.deb` | `partimer status` |
+| Ubuntu AppImage | AppImage 檔本身加指令，例如 `~/Applications/partimer_<版本>_linux_amd64.AppImage status`（檔案要先 `chmod +x`；每次呼叫都會掛載一次 AppImage，比 `.deb` 慢一點） |
+| macOS | `/Applications/打工人計時器.app/Contents/MacOS/partimer status` |
+| Windows | 安裝資料夾裡的 `partimer.exe status` |
+
+`.deb` 和 AppImage 用同一個資料夾，指令會連到正在執行的那一個 app（不論它是哪種安裝方式）。
 
 | 指令 | 作用 |
 |---|---|
