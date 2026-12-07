@@ -11,6 +11,8 @@ chrono = { version = "=0.4.45", default-features = false, features = ["std", "se
 uuid = { version = "=1.29.0", features = ["v4"] }
 thiserror = "=2.0.21"
 dirs = "=7.0.0"
+# The hour webhook (https). No gzip: the answer is not read.
+ureq = { version = "=3.6.0", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
 chrono-tz = "=0.10.4"

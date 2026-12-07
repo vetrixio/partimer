@@ -24,6 +24,21 @@ pub unsafe fn prefer_x11_backend() {
     let _ = GDK_BACKEND_SET_BY_US.set(set);
 }
 
+/// Windows: release builds are GUI programs with no console, so `partimer status` typed in a
+/// terminal would print nothing. Attach to the terminal it was started from, if any.
+#[cfg(windows)]
+pub fn attach_parent_console() {
+    unsafe extern "system" {
+        fn AttachConsole(process_id: u32) -> i32;
+    }
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+    // SAFETY: plain Win32 call without pointers; failure (no parent console) is harmless.
+    unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+}
+
+#[cfg(not(windows))]
+pub fn attach_parent_console() {}
+
 /// Child processes drop `GDK_BACKEND` only when partimer put it there and it still holds
 /// partimer's value; a backend the user chose is passed on untouched.
 #[cfg(any(target_os = "linux", test))]

@@ -43,6 +43,9 @@ pub struct SettingsView {
     pub shortcut: ShortcutStatus,
     pub shortcut_help: Option<String>,
     pub data_dir: String,
+    /// The hour webhook's URL masked to scheme and host (`None`: not set). The full URL never
+    /// leaves the backend.
+    pub webhook_url: Option<String>,
 }
 
 pub(crate) fn session<'a>(state: &'a State<'_, AppState>) -> MutexGuard<'a, Session<RealFs>> {
@@ -438,6 +441,7 @@ fn settings_view(app: &AppHandle, state: &State<'_, AppState>) -> SettingsView {
         shortcut: crate::lock(&state.shortcut).clone(),
         shortcut_help: platform::shortcut_help(),
         data_dir,
+        webhook_url: crate::lock(&state.webhook).masked_url(),
     }
 }
 
@@ -500,6 +504,19 @@ pub fn set_hourly_reminder(
     changed(&app);
     settings_changed(&app);
     settings_view(&app, &state)
+}
+
+/// Set the hour webhook's URL (`None` or empty clears it). Errors never echo the URL.
+#[tauri::command]
+pub fn set_webhook_url(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    url: Option<String>,
+) -> Res<SettingsView> {
+    let url = url.filter(|u| !u.trim().is_empty());
+    crate::lock(&state.webhook).set_url(url.as_deref())?;
+    settings_changed(&app);
+    Ok(settings_view(&app, &state))
 }
 
 #[tauri::command]

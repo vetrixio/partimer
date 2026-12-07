@@ -1546,6 +1546,7 @@ fn normal_stop_has_no_clock_notice() {
     assert!(!log_text(&s).contains("clock-went-back"));
 }
 
+mod control;
 mod moving;
 
 #[test]

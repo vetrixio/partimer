@@ -1,5 +1,12 @@
 # Changelog
 
+## 未發佈
+
+### 新增
+
+- **用指令操作**：`partimer status`、`start`、`stop`、`pause`、`resume`、`records`、`stats`、`projects`，可加 `--json`。app 開著時指令交給 app 執行（等同按按鈕，畫面立即更新）；app 沒開時直接讀寫資料檔。重複 start、沒在計時就 stop 等不會變更任何東西。統計與紀錄和紀錄視窗的算法相同。說明見 README「用指令操作」。
+- **計時滿一小時通知（webhook）**：設定視窗貼上網址後，每段計時每滿 1 小時（暫停不算）送出一次 `{"event":"partimer.hour_reached","hours":N,"startedAt":"…"}`。網址只存在這台電腦，不會被轉出、備份或匯出。說明見 README「計時滿一小時通知」。
+
 ## v0.1.6 - 2026-11-18
 
 ### 新增

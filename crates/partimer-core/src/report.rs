@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use chrono::{DateTime, Datelike, NaiveDate, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 
 use crate::duration::{effective_seconds, hours_decimal, round_minutes};
 use crate::model::{Client, Data, Entry, Id, Project};
@@ -23,9 +23,62 @@ pub struct Summary {
     pub per_project: Vec<(Id, i64)>,
 }
 
+/// Inclusive range of local start dates. `from > to` matches nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DateSpan {
+    pub from: NaiveDate,
+    pub to: NaiveDate,
+}
+
+impl DateSpan {
+    /// The whole calendar month; an impossible month (e.g. 13) is an empty span.
+    pub fn month(year: i32, month: u32) -> Self {
+        let first = NaiveDate::from_ymd_opt(year, month, 1);
+        let next = first.and_then(|d| d.checked_add_months(chrono::Months::new(1)));
+        match (first, next.and_then(|n| n.pred_opt())) {
+            (Some(from), Some(to)) => DateSpan { from, to },
+            _ => DateSpan {
+                from: NaiveDate::MAX,
+                to: NaiveDate::MIN,
+            },
+        }
+    }
+
+    pub fn contains(&self, d: NaiveDate) -> bool {
+        self.from <= d && d <= self.to
+    }
+}
+
+/// Like `Filter`, for any range of days (the records window uses one month).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RangeFilter {
+    pub span: DateSpan,
+    pub client_id: Option<Id>,
+    pub project_id: Option<Id>,
+}
+
+impl Filter {
+    pub fn range(&self) -> RangeFilter {
+        RangeFilter {
+            span: DateSpan::month(self.year, self.month),
+            client_id: self.client_id.clone(),
+            project_id: self.project_id.clone(),
+        }
+    }
+}
+
 /// Entries whose local start date falls in the filter's month, in data order.
 /// `project_id` wins over `client_id`; ids that no longer exist are ignored.
 pub fn filtered_entries<'a>(data: &'a Data, f: &Filter, zone: &dyn LocalZone) -> Vec<&'a Entry> {
+    filtered_entries_in(data, &f.range(), zone)
+}
+
+/// `filtered_entries` for any range of days.
+pub fn filtered_entries_in<'a>(
+    data: &'a Data,
+    f: &RangeFilter,
+    zone: &dyn LocalZone,
+) -> Vec<&'a Entry> {
     let project = f
         .project_id
         .as_ref()
@@ -44,8 +97,7 @@ pub fn filtered_entries<'a>(data: &'a Data, f: &Filter, zone: &dyn LocalZone) ->
     data.entries
         .iter()
         .filter(|e| {
-            let d = local_date(zone, e.start);
-            if d.year() != f.year || d.month() != f.month {
+            if !f.span.contains(local_date(zone, e.start)) {
                 return false;
             }
             if let Some(pid) = project {
@@ -61,13 +113,19 @@ pub fn filtered_entries<'a>(data: &'a Data, f: &Filter, zone: &dyn LocalZone) ->
 
 /// Finished entries only; each is rounded to minutes before summing.
 pub fn summarize(data: &Data, f: &Filter, zone: &dyn LocalZone) -> Summary {
+    summarize_in(data, &f.range(), zone)
+}
+
+/// `summarize` for any range of days.
+pub fn summarize_in(data: &Data, f: &RangeFilter, zone: &dyn LocalZone) -> Summary {
     let mut per: BTreeMap<&str, i64> = BTreeMap::new();
     let mut total = 0;
-    for e in filtered_entries(data, f, zone) {
-        let Some(end) = e.end else { continue };
-        let m = round_minutes(effective_seconds(e, end));
-        total += m;
-        *per.entry(e.project_id.as_str()).or_insert(0) += m;
+    for e in filtered_entries_in(data, f, zone) {
+        let Some(minutes) = finished_minutes(e) else {
+            continue;
+        };
+        total += minutes;
+        *per.entry(e.project_id.as_str()).or_insert(0) += minutes;
     }
     let mut per_project: Vec<(Id, i64)> =
         per.into_iter().map(|(p, m)| (p.to_string(), m)).collect();
@@ -79,14 +137,29 @@ pub fn summarize(data: &Data, f: &Filter, zone: &dyn LocalZone) -> Summary {
     }
 }
 
+/// What a finished entry adds to totals: its worked time rounded to minutes. `None` while
+/// it is still running (running entries are never counted).
+pub fn finished_minutes(e: &Entry) -> Option<i64> {
+    e.end.map(|end| round_minutes(effective_seconds(e, end)))
+}
+
 /// Entries grouped by local start date, newest day first, newest entry first within a day.
 pub fn day_groups<'a>(
     data: &'a Data,
     f: &Filter,
     zone: &dyn LocalZone,
 ) -> Vec<(NaiveDate, Vec<&'a Entry>)> {
+    day_groups_in(data, &f.range(), zone)
+}
+
+/// `day_groups` for any range of days.
+pub fn day_groups_in<'a>(
+    data: &'a Data,
+    f: &RangeFilter,
+    zone: &dyn LocalZone,
+) -> Vec<(NaiveDate, Vec<&'a Entry>)> {
     let mut map: BTreeMap<NaiveDate, Vec<&'a Entry>> = BTreeMap::new();
-    for e in filtered_entries(data, f, zone) {
+    for e in filtered_entries_in(data, f, zone) {
         map.entry(local_date(zone, e.start)).or_default().push(e);
     }
     map.into_iter()
@@ -666,5 +739,71 @@ mod tests {
             ids(&filtered_entries(&d, &f(2026, 11), z.as_ref())),
             vec!["nov", "nov2"]
         );
+    }
+
+    #[test]
+    fn month_span_covers_the_whole_month() {
+        assert_eq!(
+            DateSpan::month(2026, 2),
+            DateSpan {
+                from: date(2026, 2, 1),
+                to: date(2026, 2, 28)
+            }
+        );
+        assert_eq!(DateSpan::month(2026, 12).to, date(2026, 12, 31));
+        let bad = DateSpan::month(2026, 13);
+        assert!(!bad.contains(date(2026, 1, 1)));
+    }
+
+    #[test]
+    fn month_filter_and_its_range_give_the_same_report() {
+        let d = data();
+        let z = tz("Asia/Taipei");
+        for (y, m) in [(2026, 9), (2026, 10), (2026, 11)] {
+            let month = f(y, m);
+            let range = month.range();
+            assert_eq!(
+                summarize(&d, &month, z.as_ref()),
+                summarize_in(&d, &range, z.as_ref())
+            );
+            assert_eq!(
+                day_groups(&d, &month, z.as_ref()),
+                day_groups_in(&d, &range, z.as_ref())
+            );
+        }
+    }
+
+    #[test]
+    fn range_spanning_months_sums_per_entry_rounding() {
+        let mut d = data();
+        d.entries = vec![
+            e(
+                "a",
+                "p1",
+                "2026-09-30T01:00:00Z",
+                Some("2026-09-30T01:00:29Z"),
+            ),
+            e(
+                "b",
+                "p1",
+                "2026-10-01T01:00:00Z",
+                Some("2026-10-01T01:00:30Z"),
+            ),
+        ];
+        let z = tz("Asia/Taipei");
+        let range = RangeFilter {
+            span: DateSpan {
+                from: date(2026, 9, 30),
+                to: date(2026, 10, 1),
+            },
+            client_id: None,
+            project_id: None,
+        };
+        // 29s rounds to 0, 30s to 1: summing seconds first would give 1 as well, so check
+        // the per-entry values too.
+        let s = summarize_in(&d, &range, z.as_ref());
+        assert_eq!(s.total_minutes, 1);
+        assert_eq!(finished_minutes(&d.entries[0]), Some(0));
+        assert_eq!(finished_minutes(&d.entries[1]), Some(1));
     }
 }

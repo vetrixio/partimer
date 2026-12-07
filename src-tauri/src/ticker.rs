@@ -8,6 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
+use partimer_core::webhook::{self, Delivery};
 use partimer_core::{Notice, RealFs, Reminder, Session, TimerStatus};
 use tauri::plugin::PermissionState;
 use tauri::{AppHandle, Manager};
@@ -141,13 +142,17 @@ fn tick(
     let state = app.try_state::<AppState>()?;
     let now = Utc::now();
     // Lock → read/mutate → drop; notifications, tray, windows and events come after.
-    let (reminders, panel, widget_wanted) = {
+    let (reminders, panel, widget_wanted, hour_mark) = {
         let mut session = lock(&state.session);
         let reminders = session.tick(now);
         let panel = session.panel_state(now);
         let wanted = windows::widget_wanted(&session.settings().widget, panel.status);
-        (reminders, panel, wanted)
+        (reminders, panel, wanted, session.hour_mark(now))
     };
+    let delivery = lock(&state.webhook).on_tick(hour_mark.as_ref());
+    if let Some(d) = delivery {
+        send_webhook(d);
+    }
 
     for reminder in &reminders {
         notify(app, &reminder_text(reminder));
@@ -180,6 +185,18 @@ fn tick(
         commands::emit_state_changed(app);
     }
     Some(snapshot)
+}
+
+/// POST the hour webhook on its own thread: retries wait there, and a failure only logs.
+fn send_webhook(d: Delivery) {
+    let spawned = thread::Builder::new()
+        .name("partimer-webhook".into())
+        .spawn(move || {
+            let _ = webhook::deliver(&d, &webhook::Retry::default());
+        });
+    if let Err(e) = spawned {
+        eprintln!("partimer: webhook: cannot start the sender: {e}");
+    }
 }
 
 /// Show a system notification, asking for permission the first time it is needed. When the

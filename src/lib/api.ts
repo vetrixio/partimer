@@ -184,6 +184,8 @@ export interface SettingsView {
   shortcut: ShortcutStatus;
   shortcutHelp: string | null;
   dataDir: string;
+  /** The hour webhook's URL masked to scheme and host; null when not set. */
+  webhookUrl: string | null;
 }
 
 export type WindowKind = "records" | "settings";
@@ -246,6 +248,8 @@ export const api = {
   widgetMoved: (x: number, y: number) => invoke<void>("widget_moved", { x, y }),
   setHourlyReminder: (enabled: boolean) =>
     invoke<SettingsView>("set_hourly_reminder", { enabled }),
+  /** null clears it. */
+  setWebhookUrl: (url: string | null) => invoke<SettingsView>("set_webhook_url", { url }),
   openDataFolder: () => invoke<void>("open_data_folder"),
   /** Native dialogs on the Rust side; null when the user cancels, else a success message. */
   transferOut: () => invoke<string | null>("transfer_out"),

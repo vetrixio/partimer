@@ -1,6 +1,7 @@
 //! Tauri shell: a thin adapter around `partimer_core::Session`.
 
 mod commands;
+mod control;
 mod moving;
 pub mod platform;
 mod ticker;
@@ -11,6 +12,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 
 use chrono::Utc;
+use partimer_core::control::endpoint::InstanceLock;
 use partimer_core::{NoticeKind, Paths, RealFs, Session, SystemZone, default_dir};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
@@ -25,6 +27,11 @@ pub struct AppState {
     /// Entry the records window should open on load. The `open-entry` event can fire before a
     /// new window has registered its listener, so the window also asks for it on mount.
     pub pending_entry: Mutex<Option<String>>,
+    /// Command-line control (see `control`): the instance lock on the data folder, held for
+    /// the whole run, and the local listener.
+    pub control: Mutex<control::Control>,
+    /// The hour webhook's URL and what was sent (see `partimer_core::webhook`).
+    pub webhook: Mutex<partimer_core::webhook::Webhook>,
 }
 
 /// Return and clear the pending entry id.
@@ -66,8 +73,32 @@ fn resolve_data_dir(system: Option<PathBuf>, exe: Option<PathBuf>) -> (PathBuf, 
     }
 }
 
-fn open_session() -> Session<RealFs> {
-    let (dir, fallback) = resolve_data_dir(default_dir(), std::env::current_exe().ok());
+fn data_dir() -> (PathBuf, bool) {
+    resolve_data_dir(default_dir(), std::env::current_exe().ok())
+}
+
+/// How long to wait for a command line that is changing the data folder right now.
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Hold the data folder's instance lock before loading it, so a command line never writes
+/// `data.json` while the app runs (it sends its commands to the app instead).
+fn lock_data_dir(dir: &std::path::Path) -> Option<InstanceLock> {
+    match InstanceLock::acquire_waiting(dir, LOCK_WAIT) {
+        Ok(Some(lock)) => Some(lock),
+        Ok(None) => {
+            eprintln!(
+                "partimer: the data folder is locked by another process; command-line control is off"
+            );
+            None
+        }
+        Err(e) => {
+            eprintln!("partimer: cannot lock the data folder ({e}); command-line control is off");
+            None
+        }
+    }
+}
+
+fn open_session(dir: PathBuf, fallback: bool) -> Session<RealFs> {
     let mut session = Session::open(
         RealFs,
         Paths { dir: dir.clone() },
@@ -100,8 +131,10 @@ pub fn run() {
         .setup(|app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            let (dir, fallback) = data_dir();
+            let instance = lock_data_dir(&dir);
             app.manage(AppState {
-                session: Mutex::new(open_session()),
+                session: Mutex::new(open_session(dir.clone(), fallback)),
                 shortcut: Mutex::new(ShortcutStatus {
                     accelerator: SHORTCUT.into(),
                     registered: false,
@@ -109,7 +142,10 @@ pub fn run() {
                 }),
                 autostart_error: Mutex::new(None),
                 pending_entry: Mutex::new(None),
+                control: Mutex::new(control::Control::default()),
+                webhook: Mutex::new(partimer_core::webhook::Webhook::load(&dir)),
             });
+            control::start(app.handle(), &dir, instance);
             // Without a tray the app is still reachable through the shortcut and a second
             // launch, so a missing indicator service must not stop it from starting.
             if let Err(e) = tray::build(app.handle()) {
@@ -165,6 +201,7 @@ pub fn run() {
             commands::set_widget_settings,
             commands::widget_moved,
             commands::set_hourly_reminder,
+            commands::set_webhook_url,
             commands::open_data_folder,
             commands::open_window,
             commands::toggle_panel,
@@ -201,6 +238,7 @@ pub fn run() {
 fn flush(app: &AppHandle) {
     if let Some(state) = app.try_state::<AppState>() {
         lock(&state.session).flush_on_exit(Utc::now());
+        lock(&state.control).stop();
     }
 }
 

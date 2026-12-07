@@ -485,3 +485,44 @@ Set-up: at least three projects pinned in 設定 → 客戶與專案, across two
   - [ ] macOS
   - [ ] Windows
   - [ ] Ubuntu
+
+## Common: command line and hour webhook (each item on macOS, Windows and Ubuntu)
+
+Use the path from README 「用指令操作」. *(Checked headless only, on Ubuntu 24.04 + Xvfb with the packaged app running on an isolated data folder (no tray host): C1 (panel and floating clock; tray not checked), C2, C4, the C3 `--today` part, C6 with a dummy process named `partimer` standing in for the old app, H1, and H2 with a backdated entry and a clock sped up by `faketime`. H3 and H4 are covered by automated tests only.)*
+
+- **C1** With the app running and the panel open: `partimer start <project>` starts timing; the panel, floating clock and tray switch to 計時中 within a second. `partimer stop` stops it the same way; text typed in the panel but not saved is in the entry.
+  - [ ] macOS
+  - [ ] Windows
+  - [ ] Ubuntu
+- **C2** `partimer start` twice: the second says 已經在計時…沒有變更 and exit code is 0; `partimer stop` when idle says 目前沒有在計時，沒有變更 (exit 0). `partimer start <other project>` while timing is refused with exit code 3; with `--switch` it switches like the tray menu.
+  - [ ] macOS
+  - [ ] Windows
+  - [ ] Ubuntu
+- **C3** `partimer stats --month <this month>` shows the same total and per-project subtotals as the records window for that month; `partimer records --today` lists the same entries as the panel's 今日紀錄.
+  - [ ] macOS
+  - [ ] Windows
+  - [ ] Ubuntu
+- **C4** Quit the app (tray → 結束), then `partimer start` / `partimer stop`: they work on the data file (`來源：資料檔`); opening the app afterwards shows the result.
+  - [ ] macOS
+  - [ ] Windows
+  - [ ] Ubuntu
+- **C5** Windows only: in `cmd` and in PowerShell, `partimer.exe status` prints its output in the same window (the release build is a GUI program and attaches to the console), and `partimer.exe status --json > out.json` writes the file.
+  - [ ] Windows
+- **C6** Ubuntu only: install the new `.deb` while the old app (0.1.6) keeps running. `partimer status` works and warns about the old version; `partimer start` is refused with exit code 4 and changes nothing. After 結束 and reopening the app, `partimer start` works.
+  - [ ] Ubuntu
+- **H1** 設定 → 計時滿一小時通知: paste a URL of a test receiver and 儲存; the field empties and 目前 shows only `scheme://host/••••`. 清除 removes it.
+  - [ ] macOS
+  - [ ] Windows
+  - [ ] Ubuntu
+- **H2** With a test receiver set: after 1 hour of timing (pauses not counted) it gets one POST with `{"event":"partimer.hour_reached","hours":1,"startedAt":…}`; at 2 hours another with `hours: 2`. Quitting and reopening the app does not send an hour again. Starting a new entry counts from 1 again. Note the delay you saw.
+  - [ ] macOS
+  - [ ] Windows
+  - [ ] Ubuntu
+- **H3** The receiver is down (or answers 500): timing, the panel and the clock are unaffected; the app tries 3 times and then gives up for that hour.
+  - [ ] macOS
+  - [ ] Windows
+  - [ ] Ubuntu
+- **H4** 轉出資料 while a URL is set: the transfer file does not contain it (search the file for the host name).
+  - [ ] macOS
+  - [ ] Windows
+  - [ ] Ubuntu

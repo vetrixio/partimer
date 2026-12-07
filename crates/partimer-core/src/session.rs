@@ -80,6 +80,18 @@ fn status_of(e: &Entry) -> TimerStatus {
     }
 }
 
+/// Whole hours of worked time (pauses excluded). Shared by the hourly reminder and the hour
+/// webhook.
+fn worked_hours(e: &Entry, now: DateTime<Utc>) -> i64 {
+    effective_seconds(e, now) / 3600
+}
+
+/// Whether hours are being counted now: not while paused (the hourly reminder and the hour
+/// webhook both wait for RESUME).
+fn hours_advance(e: &Entry) -> bool {
+    e.pause_started_at.is_none()
+}
+
 fn to_filter(q: &RecordsQuery) -> Filter {
     Filter {
         year: q.year,
@@ -698,8 +710,8 @@ impl<F: Fs> Session<F> {
             self.long_prompt_reported = false;
             return out;
         };
-        let hours = effective_seconds(e, now) / 3600;
-        let paused = e.pause_started_at.is_some();
+        let hours = worked_hours(e, now);
+        let paused = !hours_advance(e);
         let (project_name, _, _) = self.labels(&e.project_id);
 
         let prompt = self.long_running_prompt(now);
@@ -722,6 +734,18 @@ impl<F: Fs> Session<F> {
             self.last_hour_notified = hours;
         }
         out
+    }
+
+    /// The running entry's whole worked hours for the hour webhook, counted like the hourly
+    /// reminder: `None` while paused, idle or under an hour.
+    pub fn hour_mark(&self, now: DateTime<Utc>) -> Option<crate::webhook::HourMark> {
+        let e = self.running().filter(|e| hours_advance(e))?;
+        let hours = worked_hours(e, now);
+        (hours >= 1).then(|| crate::webhook::HourMark {
+            entry_id: e.id.clone(),
+            started_at: e.start,
+            hours,
+        })
     }
 
     /// On quit: save an unsaved draft into the running entry, then try one last save.
@@ -1055,9 +1079,7 @@ impl<F: Fs> Session<F> {
     fn reset_reminders(&mut self, now: DateTime<Utc>) {
         self.snoozes = 0;
         self.long_prompt_reported = false;
-        self.last_hour_notified = self
-            .running()
-            .map_or(0, |e| effective_seconds(e, now) / 3600);
+        self.last_hour_notified = self.running().map_or(0, |e| worked_hours(e, now));
     }
 
     fn backup_if_new_day(&mut self, now: DateTime<Utc>) {
@@ -1221,8 +1243,11 @@ impl<F: Fs> Session<F> {
     }
 }
 
+mod control;
 mod moving;
 mod tray;
+
+pub use control::clock;
 
 pub use moving::{CsvImportPlan, TransferInPlan};
 pub use tray::TrayPick;

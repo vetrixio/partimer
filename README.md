@@ -88,6 +88,48 @@ xattr -dr com.apple.quarantine "/Applications/打工人計時器.app"
 
 因為 app 只會執行一個，這個快捷鍵的效果就是叫出打卡面板。
 
+## 用指令操作（給腳本與 bot）
+
+`partimer` 後面加指令就不會打開 app，而是在終端機做事後結束，適合腳本或打卡 bot 使用（Ubuntu 的指令是 `partimer`；macOS 是 `/Applications/打工人計時器.app/Contents/MacOS/partimer`；Windows 是安裝資料夾裡的 `partimer.exe`）。
+
+| 指令 | 作用 |
+|---|---|
+| `partimer status` | 目前狀態（計時中／暫停中／沒在計時）、已計時、今日總計 |
+| `partimer start [專案]` | 開始計時，等同在面板選專案後按 START。專案可寫專案名稱、「客戶/專案」或 id；不寫就用面板目前選的專案。`-t 標題`、`-c 內容` 可指定文字，不指定就用面板上的（包括還沒按儲存的字） |
+| `partimer start 專案 --switch` | 正在計時別的專案時，結束它並改記這個專案（等同系統匣的「改記其他專案」） |
+| `partimer stop` | 停止計時；面板上還沒儲存的標題與內容會一起寫入 |
+| `partimer pause`／`resume` | 暫停／繼續 |
+| `partimer records [範圍]` | 紀錄清單，新的日期在前 |
+| `partimer stats [範圍]` | 合計，依專案、客戶、日期分開列 |
+| `partimer projects [--all]` | 專案清單（`--all` 含已封存） |
+
+- **範圍**（擇一，不寫就是這個月）：`--today`、`--yesterday`、`--week`（本週一到週日）、`--last-week`、`--date 2026-12-07`、`--month 2026-12`、`--from 2026-12-01 [--to 2026-12-07]`（沒寫 `--to` 就到今天）。可再加 `--project 專案` 或 `--client 客戶` 篩選。
+- **算法和紀錄視窗一樣**：每筆先四捨五入到分鐘再加總；計時中的那筆會列出，但不算進合計；紀錄算在開始的那一天。`status` 與 `stats` 裡的「今日總計」和面板一樣，包含計時中的那筆、以秒計。
+- **`--json`**：輸出 JSON（成功與失敗都是），欄位有 `ok`、`command`、`mode`、`changed`、`result`、`message`，以及依指令附上的 `status`、`entry`、`records`、`stats`、`projects`。失敗時另有 `error`（`usage`／`failed`／`conflict`／`unavailable`）。
+- **重複操作是安全的**：已經在計時同一個專案時再 `start`、沒在計時時 `stop`／`pause`／`resume`，都不會變更任何東西，結束碼仍是 0（JSON 的 `changed` 是 `false`，`result` 是 `alreadyRunning`／`notRunning` 等）。正在計時別的專案時 `start` 不加 `--switch` 會拒絕。
+- **結束碼**：0 成功（含沒有變更）、1 失敗（例如找不到專案、專案已封存、存檔失敗）、2 用法錯誤、3 正在計時別的專案（沒加 `--switch`）、4 執行中的 app 無法接受指令（舊版本或沒有回應）。
+
+**app 有沒有在執行的差別**
+
+- **app 正在執行**：指令交給 app 執行，和按按鈕完全一樣，面板、浮動小時鐘、系統匣立即更新；資料只由 app 寫入，不會互相覆寫。
+- **app 沒在執行**：查詢指令直接讀資料檔，不寫入任何檔案；開始／停止等指令直接修改資料檔（和 app 一樣會寫活動紀錄、每日備份）。之後打開 app 就會看到。
+- **正在執行的是不支援指令的舊版 app**（例如升級後還沒重開）：查詢照常（直接讀資料檔，面板上還沒儲存的文字不包含在內），開始／停止會以結束碼 4 拒絕、不做任何變更。從系統匣選單按「結束」再重新打開 app 即可。（只有 Ubuntu 會偵測舊版 app；macOS／Windows 升級後請先重開 app。）
+
+## 計時滿一小時通知（webhook）
+
+每段計時滿 1、2、3…小時（暫停的時間不算），app 會對你設定的網址送出一次通知（POST，`Content-Type: application/json`）：
+
+```json
+{"event":"partimer.hour_reached","hours":2,"startedAt":"2026-12-07T01:00:00Z"}
+```
+
+- `startedAt` 是這段計時的開始時間（UTC）。內容**不含**專案、客戶、標題或內容。
+- 設定位置：**設定視窗 →「計時滿一小時通知（webhook）」**，把網址貼進輸入框按「儲存」；按「清除」停用。畫面上只顯示網址的開頭（例如 `https://example.com/••••`）。沒設定就不會送出任何東西。
+- 網址等同密碼：只存在這台電腦資料夾的 `webhook.json`（只有你的帳號能讀），不會進入 `data.json`、備份、轉出資料或 CSV。
+- 每段計時的每個小時只送一次，app 重開也不會重送；電腦睡眠或 app 晚開而跨過好幾個小時時，只送最新的那個小時。停止後再開始的新一段從 1 小時重新算。用面板、系統匣或指令開始的計時都適用。
+- 送不出去時會再試 2 次（約 5 秒、30 秒後），仍失敗就放棄這一次，不影響計時與畫面。
+- 只有 app 在執行時才會送；app 沒開時用指令開始的計時，會在 app 打開後補送最新的那個小時。
+
 ## 紀錄、設定與 CSV 匯出
 
 - **紀錄視窗**（面板下方「紀錄」或系統匣選單）：依月份、客戶、專案篩選，左邊是月總計與各專案小計，右邊依日期列出每筆紀錄。點一筆可以編輯開始／結束時間、暫停分鐘數、標題與內容或刪除；「新增紀錄」可以補登。
@@ -115,6 +157,8 @@ xattr -dr com.apple.quarantine "/Applications/打工人計時器.app"
 | `data.before-transfer-YYYYMMDD-HHMMSS.json` | 「轉入資料」之前另存的原本資料 |
 | `data.before-import-YYYYMMDD-HHMMSS.json` | 「匯入 CSV」之前另存的原本資料（原本有客戶或專案時才會有） |
 | `activity.log` | 活動紀錄（見下面） |
+| `webhook.json` | 「計時滿一小時通知」的網址與已送出的小時（設定過才會有；不會被轉出或備份） |
+| `app.lock`、`control.json` | app 執行中時給指令使用（鎖定檔與連線資訊），可以忽略 |
 
 兩種 `data.before-…json` 是轉入／匯入前的另存檔：想回到之前的狀態，就在設定視窗用「轉入資料」選它；用不到可以直接刪掉。
 

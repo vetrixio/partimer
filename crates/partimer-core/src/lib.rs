@@ -1,5 +1,6 @@
 pub mod activity;
 pub mod catalog;
+pub mod control;
 pub mod csv_import;
 pub mod duration;
 pub mod edit;
@@ -13,6 +14,7 @@ pub mod timer;
 pub mod transfer;
 pub mod tray_menu;
 pub mod views;
+pub mod webhook;
 pub mod zone;
 
 pub use duration::*;

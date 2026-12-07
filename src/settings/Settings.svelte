@@ -1,5 +1,5 @@
 <!--
-  Settings window (spec §8): autostart, floating clock, hourly reminder, shortcut status,
+  Settings window (spec §8): autostart, floating clock, hourly reminder, hour webhook, shortcut status,
   client/project management and the data folder button.
 -->
 <script lang="ts">
@@ -16,6 +16,8 @@
   let info = $state<string | null>(null);
   let transferError = $state<string | null>(null);
   let transferring = $state(false);
+  /** The webhook URL being typed; sent once and then cleared, never shown back. */
+  let webhookInput = $state("");
   /** Slider value while dragging; null when it follows the stored value. */
   let dragOpacity = $state<number | null>(null);
 
@@ -195,6 +197,43 @@
     </section>
 
     <section>
+      <h2>計時滿一小時通知（webhook）</h2>
+      <p class="hint">
+        這段計時每滿 1 小時（暫停不算）就把時數送到這個網址，不含專案、客戶、標題與內容。
+        網址等同密碼，只存在這台電腦，不會跟著轉出資料或 CSV 帶走。
+      </p>
+      <p>
+        目前：{#if view.webhookUrl}已設定 <span class="masked">{view.webhookUrl}</span>{:else}未設定（不會傳送）{/if}
+      </p>
+      <form
+        class="actions"
+        onsubmit={(e) => {
+          e.preventDefault();
+          const url = webhookInput;
+          void run(() => api.setWebhookUrl(url)).then(() => {
+            if (!message) webhookInput = "";
+          });
+        }}
+      >
+        <input
+          type="password"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="貼上 webhook 網址（https://…）"
+          aria-label="webhook 網址"
+          bind:value={webhookInput}
+          disabled={busy}
+        />
+        <button type="submit" disabled={busy || webhookInput.trim() === ""}>儲存</button>
+        {#if view.webhookUrl}
+          <button type="button" disabled={busy} onclick={() => void run(() => api.setWebhookUrl(null))}>
+            清除
+          </button>
+        {/if}
+      </form>
+    </section>
+
+    <section>
       <h2>全域快捷鍵</h2>
       <p>叫出打卡面板：<kbd>{accelerator}</kbd></p>
       {#if shortcutProblem}
@@ -297,5 +336,16 @@
   .path {
     color: var(--muted);
     overflow-wrap: anywhere;
+  }
+  .hint {
+    color: var(--muted);
+  }
+  .masked {
+    color: var(--muted);
+    overflow-wrap: anywhere;
+  }
+  .actions input[type="password"] {
+    flex: 1;
+    min-width: 0;
   }
 </style>
