@@ -46,6 +46,8 @@ pub struct SettingsView {
     /// The hour webhook's URL masked to scheme and host (`None`: not set). The full URL never
     /// leaves the backend.
     pub webhook_url: Option<String>,
+    /// Which webhook events are sent, and their thresholds.
+    pub webhook_events: partimer_core::webhook::Options,
 }
 
 pub(crate) fn session<'a>(state: &'a State<'_, AppState>) -> MutexGuard<'a, Session<RealFs>> {
@@ -442,6 +444,7 @@ fn settings_view(app: &AppHandle, state: &State<'_, AppState>) -> SettingsView {
         shortcut_help: platform::shortcut_help(),
         data_dir,
         webhook_url: crate::lock(&state.webhook).masked_url(),
+        webhook_events: crate::lock(&state.webhook).options().clone(),
     }
 }
 
@@ -515,6 +518,18 @@ pub fn set_webhook_url(
 ) -> Res<SettingsView> {
     let url = url.filter(|u| !u.trim().is_empty());
     crate::lock(&state.webhook).set_url(url.as_deref())?;
+    settings_changed(&app);
+    Ok(settings_view(&app, &state))
+}
+
+/// Turn webhook events on or off and set their thresholds.
+#[tauri::command]
+pub fn set_webhook_events(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    events: partimer_core::webhook::Options,
+) -> Res<SettingsView> {
+    crate::lock(&state.webhook).set_options(events)?;
     settings_changed(&app);
     Ok(settings_view(&app, &state))
 }

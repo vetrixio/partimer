@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use super::{Reply, Request};
+use super::{Reply, Request, Source};
 
 pub const LOCK_FILE: &str = "app.lock";
 pub const ENDPOINT_FILE: &str = "control.json";
@@ -39,6 +39,9 @@ pub struct Endpoint {
 struct Envelope {
     token: String,
     request: Request,
+    /// Missing in requests from builds before MCP: those came from the command line.
+    #[serde(default)]
+    source: Source,
 }
 
 pub fn endpoint_path(dir: &Path) -> PathBuf {
@@ -132,7 +135,7 @@ impl Server {
     /// `handler` on a new thread. Call while holding the instance lock.
     pub fn start(
         dir: &Path,
-        handler: impl Fn(Request) -> Reply + Send + 'static,
+        handler: impl Fn(Request, Source) -> Reply + Send + 'static,
     ) -> io::Result<Server> {
         let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))?;
         let token = new_token();
@@ -175,14 +178,14 @@ impl Server {
 fn serve_one(
     stream: TcpStream,
     token: &str,
-    handler: &impl Fn(Request) -> Reply,
+    handler: &impl Fn(Request, Source) -> Reply,
 ) -> io::Result<()> {
     stream.set_read_timeout(Some(IO_TIMEOUT))?;
     stream.set_write_timeout(Some(IO_TIMEOUT))?;
     let mut line = String::new();
     BufReader::new((&stream).take(MAX_LINE)).read_line(&mut line)?;
     let reply = match serde_json::from_str::<Envelope>(&line) {
-        Ok(env) if env.token == token => handler(env.request),
+        Ok(env) if env.token == token => handler(env.request, env.source),
         Ok(_) => Reply::error(
             "unknown",
             super::ErrorKind::Unavailable,
@@ -206,7 +209,11 @@ pub enum ClientError {
 }
 
 /// Send one request to the app whose `control.json` is in `dir`.
-pub fn send(dir: &Path, request: &Request) -> Result<(Reply, Endpoint), ClientError> {
+pub fn send(
+    dir: &Path,
+    request: &Request,
+    source: Source,
+) -> Result<(Reply, Endpoint), ClientError> {
     let ep = read_endpoint(dir).map_err(|e| ClientError::Unreachable(e.to_string()))?;
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, ep.port));
     let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2))
@@ -217,6 +224,7 @@ pub fn send(dir: &Path, request: &Request) -> Result<(Reply, Endpoint), ClientEr
     let env = Envelope {
         token: ep.token.clone(),
         request: request.clone(),
+        source,
     };
     let mut line = serde_json::to_vec(&env).map_err(|e| ClientError::Failed(e.to_string()))?;
     line.push(b'\n');

@@ -202,6 +202,7 @@ pub fn run() {
             commands::widget_moved,
             commands::set_hourly_reminder,
             commands::set_webhook_url,
+            commands::set_webhook_events,
             commands::open_data_folder,
             commands::open_window,
             commands::toggle_panel,

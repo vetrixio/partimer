@@ -1,10 +1,16 @@
 <!--
-  Settings window (spec §8): autostart, floating clock, hourly reminder, hour webhook, shortcut status,
+  Settings window (spec §8): autostart, floating clock, hourly reminder, webhook, shortcut status,
   client/project management and the data folder button.
 -->
 <script lang="ts">
   import { onMount } from "svelte";
-  import { api, onStateChanged, type SettingsView, type WidgetSettings } from "../lib/api";
+  import {
+    api,
+    onStateChanged,
+    type SettingsView,
+    type WebhookEvents,
+    type WidgetSettings,
+  } from "../lib/api";
   import { LatestSaver } from "../lib/latest";
   import CatalogEditor from "./CatalogEditor.svelte";
 
@@ -66,6 +72,20 @@
       if (!view) return api.getSettings();
       return api.setWidgetSettings({ ...view.widget, ...patch });
     });
+  }
+
+  function setEvents(patch: Partial<WebhookEvents>) {
+    return run(() => {
+      if (!view) return api.getSettings();
+      return api.setWebhookEvents({ ...view.webhookEvents, ...patch });
+    });
+  }
+
+  /** A whole number typed into a threshold box, or null to put the stored one back. */
+  function wholeNumber(input: HTMLInputElement, min: number, max: number): number | null {
+    const n = Number(input.value);
+    if (input.value.trim() === "" || !Number.isInteger(n) || n < min || n > max) return null;
+    return n;
   }
 
   // The slider stays usable while a change is saved: keyboard steps that arrive meanwhile are
@@ -197,9 +217,9 @@
     </section>
 
     <section>
-      <h2>計時滿一小時通知（webhook）</h2>
+      <h2>Webhook 通知</h2>
       <p class="hint">
-        這段計時每滿 1 小時（暫停不算）就把時數送到這個網址，不含專案、客戶、標題與內容。
+        勾選的事件發生時，把時間與時數送到這個網址，不含專案、客戶、標題與內容。
         網址等同密碼，只存在這台電腦，不會跟著轉出資料或 CSV 帶走。
       </p>
       <p>
@@ -231,6 +251,87 @@
           </button>
         {/if}
       </form>
+      <h3>要送哪些事件</h3>
+      <label class="check">
+        <input
+          type="checkbox"
+          checked={view.webhookEvents.hourReached}
+          disabled={busy}
+          onchange={(e) => void setEvents({ hourReached: e.currentTarget.checked })}
+        />
+        計時每滿 1 小時（暫停不算）
+      </label>
+      <label class="check">
+        <input
+          type="checkbox"
+          checked={view.webhookEvents.started}
+          disabled={busy}
+          onchange={(e) => void setEvents({ started: e.currentTarget.checked })}
+        />
+        開始計時
+      </label>
+      <label class="check">
+        <input
+          type="checkbox"
+          checked={view.webhookEvents.stopped}
+          disabled={busy}
+          onchange={(e) => void setEvents({ stopped: e.currentTarget.checked })}
+        />
+        停止計時（切換專案算一次停止加一次開始）
+      </label>
+      <label class="check">
+        <input
+          type="checkbox"
+          checked={view.webhookEvents.pausedTooLong}
+          disabled={busy}
+          onchange={(e) => void setEvents({ pausedTooLong: e.currentTarget.checked })}
+        />
+        暫停超過
+        <input
+          class="num"
+          type="number"
+          min="1"
+          max="1440"
+          step="1"
+          aria-label="暫停分鐘數"
+          value={view.webhookEvents.pauseMinutes}
+          disabled={busy}
+          onchange={(e) => {
+            const n = wholeNumber(e.currentTarget, 1, 1440);
+            if (n === null) e.currentTarget.value = String(view?.webhookEvents.pauseMinutes ?? 15);
+            else void setEvents({ pauseMinutes: n });
+          }}
+        />
+        分鐘（同一次暫停只送一次）
+      </label>
+      <label class="check">
+        <input
+          type="checkbox"
+          checked={view.webhookEvents.dailyHoursReached}
+          disabled={busy}
+          onchange={(e) => void setEvents({ dailyHoursReached: e.currentTarget.checked })}
+        />
+        今日總計達到
+        <input
+          class="num"
+          type="number"
+          min="1"
+          max="24"
+          step="1"
+          aria-label="每日時數"
+          value={view.webhookEvents.dailyHours}
+          disabled={busy}
+          onchange={(e) => {
+            const n = wholeNumber(e.currentTarget, 1, 24);
+            if (n === null) e.currentTarget.value = String(view?.webhookEvents.dailyHours ?? 8);
+            else void setEvents({ dailyHours: n });
+          }}
+        />
+        小時（一天一次）
+      </label>
+      <p class="hint">
+        沒設定網址或沒勾選就不送；剛勾選時不補送之前的事件。app 沒開時用指令開始／停止的計時，事後不會補送。
+      </p>
     </section>
 
     <section>
@@ -343,6 +444,9 @@
   .masked {
     color: var(--muted);
     overflow-wrap: anywhere;
+  }
+  .check input.num {
+    width: 5em;
   }
   .actions input[type="password"] {
     flex: 1;

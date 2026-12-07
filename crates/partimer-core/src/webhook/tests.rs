@@ -15,6 +15,64 @@ fn mark(entry: &str, hours: i64) -> HourMark {
     }
 }
 
+fn day(date: &str, hours: f64) -> DayMark {
+    DayMark {
+        date: date.parse().unwrap(),
+        worked_seconds: (hours * 3600.0) as i64,
+    }
+}
+
+fn quiet() -> Observed {
+    Observed {
+        hour: None,
+        pause: None,
+        day: day("2026-10-06", 0.0),
+    }
+}
+
+/// One tick that sees only `hour`; the hour POST if any.
+fn tick(w: &mut Webhook, hour: Option<&HourMark>) -> Option<Delivery> {
+    let seen = Observed {
+        hour: hour.cloned(),
+        ..quiet()
+    };
+    let mut out = w.on_tick(&seen);
+    assert!(out.len() <= 1);
+    out.pop()
+}
+
+fn hours_of(d: Delivery) -> i64 {
+    let body: serde_json::Value = serde_json::from_str(&d.body).unwrap();
+    body["hours"].as_i64().unwrap()
+}
+
+fn bodies(ds: &[Delivery]) -> Vec<serde_json::Value> {
+    ds.iter()
+        .map(|d| serde_json::from_str(&d.body).unwrap())
+        .collect()
+}
+
+fn all_on() -> Options {
+    Options {
+        hour_reached: true,
+        started: true,
+        stopped: true,
+        paused_too_long: true,
+        pause_minutes: 15,
+        daily_hours_reached: true,
+        daily_hours: 8,
+    }
+}
+
+fn pause(entry: &str, paused_at: &str, minutes: i64) -> PauseMark {
+    PauseMark {
+        entry_id: entry.into(),
+        started_at: utc("2026-10-06T01:00:00Z"),
+        paused_at: utc(paused_at),
+        paused_minutes: minutes,
+    }
+}
+
 fn with_url(dir: &Path, url: &str) -> Webhook {
     let mut w = Webhook::load(dir);
     w.set_url(Some(url)).unwrap();
@@ -77,7 +135,7 @@ fn mask_keeps_only_scheme_and_host() {
 fn delivery_debug_output_hides_the_url() {
     let dir = tempfile::tempdir().unwrap();
     let mut w = with_url(dir.path(), &fake_url(9));
-    let d = w.on_tick(Some(&mark("e1", 1))).unwrap();
+    let d = tick(&mut w, Some(&mark("e1", 1))).unwrap();
     assert!(!format!("{d:?}").contains(URL_SECRET));
 }
 
@@ -85,28 +143,28 @@ fn delivery_debug_output_hides_the_url() {
 fn each_hour_of_an_entry_is_sent_once() {
     let dir = tempfile::tempdir().unwrap();
     let mut w = with_url(dir.path(), &fake_url(9));
-    assert_eq!(w.on_tick(None), None);
-    let first = w.on_tick(Some(&mark("e1", 1))).unwrap();
-    assert_eq!(first.hours, 1);
-    assert_eq!(w.on_tick(Some(&mark("e1", 1))), None, "same hour again");
-    assert_eq!(w.on_tick(Some(&mark("e1", 2))).unwrap().hours, 2);
+    assert_eq!(tick(&mut w, None), None);
+    let first = tick(&mut w, Some(&mark("e1", 1))).unwrap();
+    assert_eq!(hours_of(first), 1);
+    assert_eq!(tick(&mut w, Some(&mark("e1", 1))), None, "same hour again");
+    assert_eq!(tick(&mut w, Some(&mark("e1", 2))).map(hours_of).unwrap(), 2);
     // Several hours went by unseen (sleep): only the newest is sent.
-    assert_eq!(w.on_tick(Some(&mark("e1", 5))).unwrap().hours, 5);
-    assert_eq!(w.on_tick(Some(&mark("e1", 3))), None, "never back down");
+    assert_eq!(tick(&mut w, Some(&mark("e1", 5))).map(hours_of).unwrap(), 5);
+    assert_eq!(tick(&mut w, Some(&mark("e1", 3))), None, "never back down");
     // A new entry starts again from hour 1.
-    assert_eq!(w.on_tick(Some(&mark("e2", 1))).unwrap().hours, 1);
+    assert_eq!(tick(&mut w, Some(&mark("e2", 1))).map(hours_of).unwrap(), 1);
 }
 
 #[test]
 fn a_restart_never_sends_the_same_hour_again() {
     let dir = tempfile::tempdir().unwrap();
     let mut w = with_url(dir.path(), &fake_url(9));
-    assert!(w.on_tick(Some(&mark("e1", 2))).is_some());
+    assert!(tick(&mut w, Some(&mark("e1", 2))).is_some());
     drop(w);
     let mut w = Webhook::load(dir.path());
-    assert_eq!(w.on_tick(Some(&mark("e1", 2))), None);
+    assert_eq!(tick(&mut w, Some(&mark("e1", 2))), None);
     // Started late, three hours later: just the newest.
-    assert_eq!(w.on_tick(Some(&mark("e1", 5))).unwrap().hours, 5);
+    assert_eq!(tick(&mut w, Some(&mark("e1", 5))).map(hours_of).unwrap(), 5);
 }
 
 #[test]
@@ -114,17 +172,17 @@ fn without_a_url_nothing_is_sent_or_written() {
     let dir = tempfile::tempdir().unwrap();
     let mut w = Webhook::load(dir.path());
     assert!(!w.configured());
-    assert_eq!(w.on_tick(Some(&mark("e1", 1))), None);
-    assert_eq!(w.on_tick(Some(&mark("e1", 3))), None);
+    assert_eq!(tick(&mut w, Some(&mark("e1", 1))), None);
+    assert_eq!(tick(&mut w, Some(&mark("e1", 3))), None);
     assert!(!dir.path().join(FILE).exists());
     // Setting a URL later sends no backlog; the next hour goes out.
     w.set_url(Some(&fake_url(9))).unwrap();
-    assert_eq!(w.on_tick(Some(&mark("e1", 3))), None);
-    assert_eq!(w.on_tick(Some(&mark("e1", 4))).unwrap().hours, 4);
+    assert_eq!(tick(&mut w, Some(&mark("e1", 3))), None);
+    assert_eq!(tick(&mut w, Some(&mark("e1", 4))).map(hours_of).unwrap(), 4);
     // Cleared: nothing more.
     w.set_url(None).unwrap();
     assert!(w.masked_url().is_none());
-    assert_eq!(w.on_tick(Some(&mark("e1", 5))), None);
+    assert_eq!(tick(&mut w, Some(&mark("e1", 5))), None);
 }
 
 #[test]
@@ -226,7 +284,7 @@ fn quick() -> Retry {
 fn delivery_to(port: u16, hours: i64) -> Delivery {
     let dir = tempfile::tempdir().unwrap();
     let mut w = with_url(dir.path(), &fake_url(port));
-    w.on_tick(Some(&mark("e1", hours))).unwrap()
+    tick(&mut w, Some(&mark("e1", hours))).unwrap()
 }
 
 #[test]
@@ -292,4 +350,191 @@ fn redirects_are_not_followed() {
     let err = deliver(&delivery_to(port, 1), &quick()).unwrap_err();
     assert_eq!(err, "HTTP 302");
     assert_eq!(rx.iter().take(3).count(), 3);
+}
+
+// ---- the other events and their switches ----
+
+#[test]
+fn defaults_send_only_the_hour_and_old_files_keep_working() {
+    let o = Options::default();
+    assert!(o.hour_reached && !o.started && !o.stopped);
+    assert!(!o.paused_too_long && !o.daily_hours_reached);
+    assert_eq!((o.pause_minutes, o.daily_hours), (15, 8));
+    // A file written by 0.1.7 before the switches existed.
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join(FILE),
+        format!(
+            r#"{{"url":"{}","lastSent":{{"entryId":"e1","hours":2}}}}"#,
+            fake_url(9)
+        ),
+    )
+    .unwrap();
+    let mut w = Webhook::load(dir.path());
+    assert_eq!(w.options(), &Options::default());
+    assert_eq!(tick(&mut w, Some(&mark("e1", 2))), None);
+    assert_eq!(tick(&mut w, Some(&mark("e1", 3))).map(hours_of), Some(3));
+}
+
+#[test]
+fn hour_switch_off_sends_nothing_and_turning_it_on_sends_no_backlog() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = with_url(dir.path(), &fake_url(9));
+    w.set_options(Options {
+        hour_reached: false,
+        ..Options::default()
+    })
+    .unwrap();
+    assert_eq!(tick(&mut w, Some(&mark("e1", 1))), None);
+    w.set_options(Options::default()).unwrap();
+    assert_eq!(tick(&mut w, Some(&mark("e1", 1))), None);
+    assert_eq!(tick(&mut w, Some(&mark("e1", 2))).map(hours_of), Some(2));
+}
+
+#[test]
+fn started_and_stopped_carry_times_minutes_and_source_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = with_url(dir.path(), &fake_url(9));
+    let events = [
+        TimerEvent::Stopped {
+            entry_id: "e1".into(),
+            started_at: utc("2026-10-06T01:00:00Z"),
+            ended_at: utc("2026-10-06T02:30:00Z"),
+            worked_minutes: 80,
+        },
+        TimerEvent::Started {
+            entry_id: "e2".into(),
+            started_at: utc("2026-10-06T02:30:00Z"),
+        },
+    ];
+    assert!(
+        w.on_timer_events(&events, "cli").is_empty(),
+        "off by default"
+    );
+    w.set_options(all_on()).unwrap();
+    let out = w.on_timer_events(&events, "mcp");
+    assert_eq!(
+        bodies(&out),
+        [
+            serde_json::json!({"event":"partimer.stopped","startedAt":"2026-10-06T01:00:00Z",
+                "endedAt":"2026-10-06T02:30:00Z","workedMinutes":80,"source":"mcp"}),
+            serde_json::json!({"event":"partimer.started","startedAt":"2026-10-06T02:30:00Z",
+                "source":"mcp"}),
+        ]
+    );
+    w.set_options(Options {
+        started: false,
+        ..all_on()
+    })
+    .unwrap();
+    assert_eq!(w.on_timer_events(&events, "app").len(), 1);
+    w.set_url(None).unwrap();
+    assert!(w.on_timer_events(&events, "app").is_empty(), "no URL");
+}
+
+#[test]
+fn a_long_pause_is_sent_once_per_pause_and_survives_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = with_url(dir.path(), &fake_url(9));
+    w.set_options(all_on()).unwrap();
+    let at = |p: PauseMark| Observed {
+        pause: Some(p),
+        ..quiet()
+    };
+    assert!(
+        w.on_tick(&at(pause("e1", "2026-10-06T02:00:00Z", 14)))
+            .is_empty()
+    );
+    let out = w.on_tick(&at(pause("e1", "2026-10-06T02:00:00Z", 15)));
+    assert_eq!(
+        bodies(&out),
+        [serde_json::json!({"event":"partimer.paused_too_long",
+            "startedAt":"2026-10-06T01:00:00Z","pausedMinutes":15})]
+    );
+    assert!(
+        w.on_tick(&at(pause("e1", "2026-10-06T02:00:00Z", 40)))
+            .is_empty()
+    );
+    drop(w);
+    let mut w = Webhook::load(dir.path());
+    assert!(
+        w.on_tick(&at(pause("e1", "2026-10-06T02:00:00Z", 60)))
+            .is_empty()
+    );
+    // Resumed and paused again: a new pause.
+    assert_eq!(
+        w.on_tick(&at(pause("e1", "2026-10-06T03:00:00Z", 15)))
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn a_pause_already_long_when_the_switch_is_turned_on_is_not_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = with_url(dir.path(), &fake_url(9));
+    let p = Observed {
+        pause: Some(pause("e1", "2026-10-06T02:00:00Z", 20)),
+        ..quiet()
+    };
+    assert!(w.on_tick(&p).is_empty());
+    w.set_options(all_on()).unwrap();
+    assert!(w.on_tick(&p).is_empty());
+}
+
+#[test]
+fn daily_hours_are_sent_once_a_day_with_the_threshold() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = with_url(dir.path(), &fake_url(9));
+    w.set_options(Options {
+        daily_hours: 6,
+        ..all_on()
+    })
+    .unwrap();
+    let on = |d: DayMark| Observed { day: d, ..quiet() };
+    assert!(w.on_tick(&on(day("2026-10-06", 5.99))).is_empty());
+    let out = w.on_tick(&on(day("2026-10-06", 6.0)));
+    assert_eq!(
+        bodies(&out),
+        [serde_json::json!({"event":"partimer.daily_hours_reached","date":"2026-10-06","hours":6})]
+    );
+    assert!(w.on_tick(&on(day("2026-10-06", 9.0))).is_empty());
+    drop(w);
+    let mut w = Webhook::load(dir.path());
+    assert!(w.on_tick(&on(day("2026-10-06", 9.0))).is_empty(), "restart");
+    assert_eq!(w.on_tick(&on(day("2026-10-07", 6.5))).len(), 1, "next day");
+}
+
+#[test]
+fn days_and_pauses_are_tracked_without_a_url_and_not_sent_later() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = Webhook::load(dir.path());
+    w.set_options(all_on()).unwrap();
+    let busy = Observed {
+        pause: Some(pause("e1", "2026-10-06T02:00:00Z", 30)),
+        day: day("2026-10-06", 8.5),
+        hour: None,
+    };
+    assert!(w.on_tick(&busy).is_empty());
+    w.set_url(Some(&fake_url(9))).unwrap();
+    assert!(w.on_tick(&busy).is_empty());
+}
+
+#[test]
+fn thresholds_must_be_sensible() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = Webhook::load(dir.path());
+    for bad in [
+        Options {
+            pause_minutes: 0,
+            ..Options::default()
+        },
+        Options {
+            daily_hours: 25,
+            ..Options::default()
+        },
+    ] {
+        assert!(w.set_options(bad).is_err());
+    }
+    assert_eq!(w.options(), &Options::default());
 }

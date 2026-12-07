@@ -486,7 +486,7 @@ Set-up: at least three projects pinned in 設定 → 客戶與專案, across two
   - [ ] Windows
   - [ ] Ubuntu
 
-## Common: command line and hour webhook (each item on macOS, Windows and Ubuntu)
+## Common: MCP, command line and webhook (each item on macOS, Windows and Ubuntu)
 
 Use the path from README 「用指令操作」. *(Checked headless only, on Ubuntu 24.04 + Xvfb with the packaged app running on an isolated data folder (no tray host): C1 (panel and floating clock; tray not checked), C2, C4, the C3 `--today` part, C6 with a dummy process named `partimer` standing in for the old app, H1, and H2 with a backdated entry and a clock sped up by `faketime`. H3 and H4 are covered by automated tests only.)*
 
@@ -510,7 +510,7 @@ Use the path from README 「用指令操作」. *(Checked headless only, on Ubun
   - [ ] Windows
 - **C6** Ubuntu only: install the new `.deb` while the old app (0.1.6) keeps running. `partimer status` works and warns about the old version; `partimer start` is refused with exit code 4 and changes nothing. After 結束 and reopening the app, `partimer start` works.
   - [ ] Ubuntu
-- **H1** 設定 → 計時滿一小時通知: paste a URL of a test receiver and 儲存; the field empties and 目前 shows only `scheme://host/••••`. 清除 removes it.
+- **H1** 設定 → Webhook 通知: paste a URL of a test receiver and 儲存; the field empties and 目前 shows only `scheme://host/••••`. 清除 removes it.
   - [ ] macOS
   - [ ] Windows
   - [ ] Ubuntu
@@ -523,6 +523,22 @@ Use the path from README 「用指令操作」. *(Checked headless only, on Ubun
   - [ ] Windows
   - [ ] Ubuntu
 - **H4** 轉出資料 while a URL is set: the transfer file does not contain it (search the file for the host name).
+  - [ ] macOS
+  - [ ] Windows
+  - [ ] Ubuntu
+- **H5** Turn on 開始計時 and 停止計時: START in the panel sends `partimer.started` with `source: "app"`; `partimer stop` sends `partimer.stopped` with `source: "cli"` and `workedMinutes` equal to the records window; an MCP `start` sends `source: "mcp"`. Switching project from the tray sends a stop and then a start. Turning a switch off stops that event.
+  - [ ] macOS
+  - [ ] Windows
+  - [ ] Ubuntu
+- **H6** Turn on 暫停超過 with 1 minute: pause; after a minute one `partimer.paused_too_long` arrives, and no second one for the same pause; resume and pause again: another one after a minute.
+  - [ ] macOS
+  - [ ] Windows
+  - [ ] Ubuntu
+- **H7** Turn on 今日總計達到 with 1 hour on a day that already has more than an hour: nothing is sent (no backfill). The next day, at 1 hour of total (as the panel shows it) one `partimer.daily_hours_reached` arrives; quitting and reopening does not send it again.
+  - [ ] macOS
+  - [ ] Windows
+  - [ ] Ubuntu
+- **M1** Add `partimer mcp` (the full path from README 「給 AI bot 接入：MCP」; for the AppImage the AppImage file plus `mcp`) to an MCP client. `tools/list` shows status, start, stop, pause, resume, records, stats, projects. With the app running, `start` and `stop` update the panel at once; with the app closed they change the data file. Repeating `start` changes nothing; `start` for another project without `switch` is refused.
   - [ ] macOS
   - [ ] Windows
   - [ ] Ubuntu

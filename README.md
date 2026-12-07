@@ -88,9 +88,37 @@ xattr -dr com.apple.quarantine "/Applications/打工人計時器.app"
 
 因為 app 只會執行一個，這個快捷鍵的效果就是叫出打卡面板。
 
-## 用指令操作（給腳本與 bot）
+## 給 AI bot 接入：MCP（建議）
 
-`partimer` 後面加指令就不會打開 app，而是在終端機做事後結束，適合腳本或打卡 bot 使用。指令的寫法依安裝方式而定：
+app 的執行檔本身就是一個 MCP server（stdio）：`partimer mcp`。把它加進支援 MCP 的 bot 或 AI 工具，bot 就能查狀態、開始／停止計時、查紀錄與統計。啟動指令依安裝方式而定：
+
+| 安裝方式 | MCP 啟動指令 |
+|---|---|
+| Ubuntu `.deb` | `/usr/bin/partimer mcp` |
+| Ubuntu AppImage | AppImage 檔本身加 `mcp`，例如 `/home/<你>/Applications/partimer_<版本>_linux_amd64.AppImage mcp`（檔案要先 `chmod +x`，路徑請寫完整） |
+| macOS | `/Applications/打工人計時器.app/Contents/MacOS/partimer mcp` |
+| Windows | 安裝資料夾裡的 `partimer.exe mcp` |
+
+- 標準輸出只有 MCP 訊息（每行一個 JSON-RPC 訊息），不會打開視窗；stdin 關閉就結束。要用別的資料夾可加 `--data-dir <資料夾>`。
+- 工具和下面的指令一一對應，參數、安全行為與回傳資料都相同（同一段程式）：
+
+| 工具 | 作用 | 參數 |
+|---|---|---|
+| `status`（唯讀） | 目前狀態、已計時、今日總計 | 無 |
+| `start` | 開始計時 | `project`、`title`、`content`、`switch` |
+| `stop` | 停止計時 | 無 |
+| `pause`／`resume` | 暫停／繼續 | 無 |
+| `records`（唯讀） | 紀錄清單 | 範圍：`today`、`yesterday`、`week`、`lastWeek`（true）或 `date`、`month`、`from`、`to`（文字）；篩選：`project`、`client` |
+| `stats`（唯讀） | 合計 | 同 `records` |
+| `projects`（唯讀） | 專案清單 | `all` |
+
+- 回傳：`structuredContent` 是和 `partimer <指令> --json` 完全相同的 JSON，文字內容是同一份 JSON；失敗時 `isError` 為 true，`error` 是 `usage`／`failed`／`conflict`／`unavailable`。
+- 重複 start、沒在計時就 stop 不會變更；正在計時別的專案時 `start` 要明確給 `switch: true` 才會換；執行中的 app 是不支援指令的舊版本時，開始／停止會被拒絕。查詢工具標示為唯讀。
+- 沒有任何工具能讀取或修改 webhook 設定。
+
+## 用指令操作（給腳本）
+
+`partimer` 後面加指令就不會打開 app，而是在終端機做事後結束，適合腳本使用（AI bot 建議用上面的 MCP）。指令的寫法依安裝方式而定：
 
 | 安裝方式 | 指令 |
 |---|---|
@@ -124,20 +152,32 @@ xattr -dr com.apple.quarantine "/Applications/打工人計時器.app"
 - **app 沒在執行**：查詢指令直接讀資料檔，不寫入任何檔案；開始／停止等指令直接修改資料檔（和 app 一樣會寫活動紀錄、每日備份）。之後打開 app 就會看到。
 - **正在執行的是不支援指令的舊版 app**（例如升級後還沒重開）：查詢照常（直接讀資料檔，面板上還沒儲存的文字不包含在內），開始／停止會以結束碼 4 拒絕、不做任何變更。從系統匣選單按「結束」再重新打開 app 即可。（只有 Ubuntu 會偵測舊版 app；macOS／Windows 升級後請先重開 app。）
 
-## 計時滿一小時通知（webhook）
+## Webhook 通知
 
-每段計時滿 1、2、3…小時（暫停的時間不算），app 會對你設定的網址送出一次通知（POST，`Content-Type: application/json`）：
+在設定視窗貼上一個網址後，勾選的事件發生時 app 會對它送出通知（POST，`Content-Type: application/json`）。每種事件各有一個開關，共用同一個網址：
+
+| 事件（`event`） | 預設 | 何時送 | 其他欄位 |
+|---|---|---|---|
+| `partimer.hour_reached` | 開 | 這段計時每滿 1、2、3…小時（暫停不算） | `hours`、`startedAt` |
+| `partimer.started` | 關 | 開始計時 | `startedAt`、`source` |
+| `partimer.stopped` | 關 | 停止計時 | `startedAt`、`endedAt`、`workedMinutes`、`source` |
+| `partimer.paused_too_long` | 關 | 一次暫停超過設定的分鐘數（預設 15；同一次暫停只送一次） | `startedAt`、`pausedMinutes` |
+| `partimer.daily_hours_reached` | 關 | 今日總計（和面板的算法相同，含計時中）達到設定的時數（預設 8），一天一次 | `date`、`hours` |
 
 ```json
 {"event":"partimer.hour_reached","hours":2,"startedAt":"2026-12-07T01:00:00Z"}
+{"event":"partimer.stopped","startedAt":"2026-12-07T01:00:00Z","endedAt":"2026-12-07T03:10:00Z","workedMinutes":125,"source":"mcp"}
+{"event":"partimer.daily_hours_reached","date":"2026-12-07","hours":8}
 ```
 
-- `startedAt` 是這段計時的開始時間（UTC）。內容**不含**專案、客戶、標題或內容。
-- 設定位置：**設定視窗 →「計時滿一小時通知（webhook）」**，把網址貼進輸入框按「儲存」；按「清除」停用。畫面上只顯示網址的開頭（例如 `https://example.com/••••`）。沒設定就不會送出任何東西。
+- `startedAt` 是這段計時（這筆紀錄）的開始時間，時間都是 UTC。`workedMinutes` 和紀錄視窗的分鐘數相同（暫停不算，四捨五入到分鐘）。`pausedMinutes` 是送出時已暫停的分鐘數。`hours`（每日）是設定的門檻，`date` 是這台電腦時區的日期。
+- `source`：`app`（面板、系統匣）、`cli`（指令）或 `mcp`。切換專案算一次 `stopped` 加一次 `started`。在紀錄視窗刪掉計時中的那筆不算停止。
+- 內容**不含**專案、客戶、標題或內容。
+- 設定位置：**設定視窗 →「Webhook 通知」**，把網址貼進輸入框按「儲存」（「清除」停用），下面勾選要送的事件、設定分鐘數與時數。畫面上只顯示網址的開頭（例如 `https://example.com/••••`）。沒設定網址或沒勾選就不會送出。開關與門檻只能在設定視窗改，指令與 MCP 都不能讀取或修改。
 - 網址等同密碼：只存在這台電腦資料夾的 `webhook.json`（只有你的帳號能讀），不會進入 `data.json`、備份、轉出資料或 CSV。
-- 每段計時的每個小時只送一次，app 重開也不會重送；電腦睡眠或 app 晚開而跨過好幾個小時時，只送最新的那個小時。停止後再開始的新一段從 1 小時重新算。用面板、系統匣或指令開始的計時都適用。
+- 不重送、不補送：每個小時、每次暫停、每一天各只送一次，app 重開也不會重送；剛設定網址或剛勾選時，不會補送之前已經發生的事件。電腦睡眠或 app 晚開而跨過好幾個小時時，只送最新的那個小時。
 - 送不出去時會再試 2 次（約 5 秒、30 秒後），仍失敗就放棄這一次，不影響計時與畫面。
-- 只有 app 在執行時才會送；app 沒開時用指令開始的計時，會在 app 打開後補送最新的那個小時。
+- 只有 app 在執行時才會送。app 沒開時用指令開始或停止的計時，事後不會補送 `started`／`stopped`；但若那段計時還在進行，app 打開後會照常送之後的小時（跨過好幾個小時時只送最新的那個）。
 
 ## 紀錄、設定與 CSV 匯出
 
@@ -166,7 +206,7 @@ xattr -dr com.apple.quarantine "/Applications/打工人計時器.app"
 | `data.before-transfer-YYYYMMDD-HHMMSS.json` | 「轉入資料」之前另存的原本資料 |
 | `data.before-import-YYYYMMDD-HHMMSS.json` | 「匯入 CSV」之前另存的原本資料（原本有客戶或專案時才會有） |
 | `activity.log` | 活動紀錄（見下面） |
-| `webhook.json` | 「計時滿一小時通知」的網址與已送出的小時（設定過才會有；不會被轉出或備份） |
+| `webhook.json` | 「Webhook 通知」的網址、開關與已送出的事件（設定過才會有；不會被轉出或備份） |
 | `app.lock`、`control.json` | app 執行中時給指令使用（鎖定檔與連線資訊），可以忽略 |
 
 兩種 `data.before-…json` 是轉入／匯入前的另存檔：想回到之前的狀態，就在設定視窗用「轉入資料」選它；用不到可以直接刪掉。

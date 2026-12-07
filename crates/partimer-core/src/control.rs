@@ -17,6 +17,7 @@ use crate::views::{EntryView, Notice, ProjectTotalView, TimerStatus};
 
 pub mod cli;
 pub mod endpoint;
+pub mod mcp;
 mod procs;
 pub mod readonly;
 
@@ -24,6 +25,27 @@ pub mod readonly;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 // ---- requests ----
+
+/// Who asked: told to the webhook's started/stopped events (`app` is the app's own buttons
+/// and tray menu, which never go through a request).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    App,
+    #[default]
+    Cli,
+    Mcp,
+}
+
+impl Source {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Source::App => "app",
+            Source::Cli => "cli",
+            Source::Mcp => "mcp",
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(

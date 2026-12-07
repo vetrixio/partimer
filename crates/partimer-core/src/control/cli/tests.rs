@@ -23,6 +23,7 @@ fn ctx_at(now: DateTime<Utc>) -> Context {
         zone: Box::new(|| tz("Asia/Taipei")),
         now: Box::new(move || now),
         legacy_app: Box::new(Vec::new),
+        source: crate::control::Source::Cli,
         app_wait: Duration::from_millis(300),
     }
 }
@@ -399,7 +400,7 @@ fn start_app(dir: &Path, now: DateTime<Utc>) -> FakeApp {
     )));
     let broadcasts = Arc::new(AtomicUsize::new(0));
     let (s, b) = (session.clone(), broadcasts.clone());
-    let server = Server::start(dir, move |req| {
+    let server = Server::start(dir, move |req, _source| {
         let reply = handle(&mut s.lock().unwrap(), &req, now);
         if reply.changed {
             b.fetch_add(1, Ordering::SeqCst);

@@ -8,6 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
+use partimer_core::control::Source;
 use partimer_core::webhook::{self, Delivery};
 use partimer_core::{Notice, RealFs, Reminder, Session, TimerStatus};
 use tauri::plugin::PermissionState;
@@ -142,16 +143,26 @@ fn tick(
     let state = app.try_state::<AppState>()?;
     let now = Utc::now();
     // Lock → read/mutate → drop; notifications, tray, windows and events come after.
-    let (reminders, panel, widget_wanted, hour_mark) = {
+    let (reminders, panel, widget_wanted, seen, timer_events) = {
         let mut session = lock(&state.session);
         let reminders = session.tick(now);
         let panel = session.panel_state(now);
         let wanted = windows::widget_wanted(&session.settings().widget, panel.status);
-        (reminders, panel, wanted, session.hour_mark(now))
+        let seen = webhook::Observed {
+            hour: session.hour_mark(now),
+            pause: session.pause_mark(now),
+            day: session.day_mark(now),
+        };
+        // Commands take their own starts and stops right away; what is left came from the
+        // panel or the tray.
+        (reminders, panel, wanted, seen, session.take_timer_events())
     };
-    let delivery = lock(&state.webhook).on_tick(hour_mark.as_ref());
-    if let Some(d) = delivery {
-        send_webhook(d);
+    {
+        let mut hook = lock(&state.webhook);
+        let mut deliveries = hook.on_timer_events(&timer_events, Source::App.as_str());
+        deliveries.extend(hook.on_tick(&seen));
+        drop(hook);
+        deliveries.into_iter().for_each(send_webhook);
     }
 
     for reminder in &reminders {
@@ -187,8 +198,8 @@ fn tick(
     Some(snapshot)
 }
 
-/// POST the hour webhook on its own thread: retries wait there, and a failure only logs.
-fn send_webhook(d: Delivery) {
+/// POST one webhook event on its own thread: retries wait there, and a failure only logs.
+pub(crate) fn send_webhook(d: Delivery) {
     let spawned = thread::Builder::new()
         .name("partimer-webhook".into())
         .spawn(move || {

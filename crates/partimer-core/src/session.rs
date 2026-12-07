@@ -124,6 +124,10 @@ pub struct Session<F: Fs> {
     /// Whether `tick` already returned a reminder for the prompt currently showing.
     long_prompt_reported: bool,
     last_hour_notified: i64,
+    /// The running entry as of the last save, to tell when one started or ended.
+    seen_running: Option<Id>,
+    /// Starts and stops since the app last asked (`take_timer_events`), for the webhook.
+    timer_events: Vec<crate::webhook::TimerEvent>,
 }
 
 impl<F: Fs> Session<F> {
@@ -146,6 +150,8 @@ impl<F: Fs> Session<F> {
             snoozes: 0,
             long_prompt_reported: false,
             last_hour_notified: 0,
+            seen_running: None,
+            timer_events: Vec::new(),
         };
         if let Some(err) = loaded.write_back_error {
             s.dirty = true;
@@ -184,6 +190,8 @@ impl<F: Fs> Session<F> {
             },
         };
         s.reset_reminders(now);
+        // What was already running when the file was opened did not start now.
+        s.seen_running = s.running().map(|e| e.id.clone());
         s
     }
 
@@ -748,6 +756,38 @@ impl<F: Fs> Session<F> {
         })
     }
 
+    /// The running entry's current pause, for the "paused too long" webhook.
+    pub fn pause_mark(&self, now: DateTime<Utc>) -> Option<crate::webhook::PauseMark> {
+        let e = self.running()?;
+        let paused_at = e.pause_started_at?;
+        Some(crate::webhook::PauseMark {
+            entry_id: e.id.clone(),
+            started_at: e.start,
+            paused_at,
+            paused_minutes: (now - paused_at).num_minutes().max(0),
+        })
+    }
+
+    /// Today's date and worked time, exactly as the panel's 今日總計 counts it.
+    pub fn day_mark(&self, now: DateTime<Utc>) -> crate::webhook::DayMark {
+        let z = self.zone.as_ref();
+        crate::webhook::DayMark {
+            date: local_date(z, now),
+            worked_seconds: report::today_total_seconds(&self.data, z, now),
+        }
+    }
+
+    /// Entries started and ended since the last call, oldest first. Whatever made the change
+    /// (a button, the tray, a command) is known only to the caller.
+    pub fn take_timer_events(&mut self) -> Vec<crate::webhook::TimerEvent> {
+        std::mem::take(&mut self.timer_events)
+    }
+
+    /// Forget what was running, e.g. after the whole data was replaced: nothing started then.
+    pub(crate) fn rebase_timer_events(&mut self) {
+        self.seen_running = self.running().map(|e| e.id.clone());
+    }
+
     /// On quit: save an unsaved draft into the running entry, then try one last save.
     /// Not while the draft conflicts with a records-window edit, even if its notice was
     /// dismissed: only 儲存 decides, and saving here would silently overwrite that edit.
@@ -1092,7 +1132,36 @@ impl<F: Fs> Session<F> {
     }
 
     /// Save everything. On failure the changes stay in memory and `tick` retries.
+    /// Compare the running entry with the one at the last save: a different one means the old
+    /// one ended (unless it was deleted) and/or a new one started. A switch is both.
+    fn note_timer_events(&mut self) {
+        use crate::webhook::TimerEvent;
+        let now_running = self.running().map(|e| e.id.clone());
+        if now_running == self.seen_running {
+            return;
+        }
+        if let Some(old) = self.seen_running.take() {
+            let ended = self.data.entries.iter().find(|e| e.id == old);
+            if let Some((e, end)) = ended.and_then(|e| e.end.map(|end| (e, end))) {
+                self.timer_events.push(TimerEvent::Stopped {
+                    entry_id: e.id.clone(),
+                    started_at: e.start,
+                    ended_at: end,
+                    worked_minutes: report::finished_minutes(e).unwrap_or(0),
+                });
+            }
+        }
+        if let Some(e) = self.running() {
+            self.timer_events.push(TimerEvent::Started {
+                entry_id: e.id.clone(),
+                started_at: e.start,
+            });
+        }
+        self.seen_running = now_running;
+    }
+
     fn persist(&mut self, now: DateTime<Utc>) {
+        self.note_timer_events();
         self.dirty = true;
         if self.save_blocked {
             return;

@@ -120,6 +120,7 @@ impl<F: Fs> Session<F> {
         };
         let entries = counts(&plan.data).entries;
         self.data = plan.data;
+        self.rebase_timer_events();
         // Load-time notices described the old data; only a failed save still applies.
         self.notices.retain(|n| {
             matches!(

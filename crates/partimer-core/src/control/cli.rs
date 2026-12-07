@@ -11,8 +11,8 @@ use chrono::{DateTime, Datelike, Duration as Days, Months, NaiveDate, Utc};
 use super::endpoint::{self, ClientError, InstanceLock};
 use super::readonly::ReadOnlyFs;
 use super::{
-    ErrorKind, Mode, RangeArgs, RecordView, Reply, Request, StatsReport, StatusView, VERSION,
-    handle, procs,
+    ErrorKind, Mode, RangeArgs, RecordView, Reply, Request, Source, StatsReport, StatusView,
+    VERSION, handle, procs,
 };
 use crate::session::Session;
 use crate::storage::{Paths, RealFs};
@@ -25,7 +25,7 @@ const COMMANDS: [&str; 8] = [
 
 /// Whether `partimer <arg> …` is a command-line call rather than starting the app.
 pub fn is_cli_command(arg: &str) -> bool {
-    COMMANDS.contains(&arg) || matches!(arg, "help" | "--help" | "-h" | "--version" | "-V")
+    COMMANDS.contains(&arg) || matches!(arg, "mcp" | "help" | "--help" | "-h" | "--version" | "-V")
 }
 
 /// What the command line depends on, so tests can run it against a temporary folder.
@@ -38,6 +38,8 @@ pub struct Context {
     pub legacy_app: Box<dyn Fn() -> Vec<u32>>,
     /// How long to keep trying an app that holds the lock but does not answer yet (starting).
     pub app_wait: Duration,
+    /// Told to the app with each request (the webhook's started/stopped events carry it).
+    pub source: Source,
 }
 
 impl Context {
@@ -48,6 +50,7 @@ impl Context {
             now: Box::new(Utc::now),
             legacy_app: Box::new(|| procs::other_app_processes(is_cli_command)),
             app_wait: Duration::from_secs(5),
+            source: Source::Cli,
         }
     }
 }
@@ -56,7 +59,55 @@ impl Context {
 pub fn main(args: Vec<String>) -> i32 {
     let mut out = std::io::stdout().lock();
     let mut err = std::io::stderr().lock();
+    if args.first().is_some_and(|a| a == "mcp") {
+        return mcp_main(&args[1..], &mut err);
+    }
     run(args, &Context::system(), &mut out, &mut err)
+}
+
+/// `partimer mcp [--data-dir <folder>]`: an MCP server on stdin/stdout until stdin closes.
+fn mcp_main(args: &[String], err: &mut dyn Write) -> i32 {
+    let mut rest = Args {
+        items: args.to_vec(),
+    };
+    let data_dir = match rest
+        .value(&["--data-dir"])
+        .and_then(|d| rest.finish(0).map(|_| d))
+    {
+        Ok(d) => d.map(PathBuf::from),
+        Err(e) => {
+            let _ = writeln!(err, "錯誤：{e}（用法：partimer mcp [--data-dir <資料夾>]）");
+            return ErrorKind::Usage.exit_code();
+        }
+    };
+    let stdin = std::io::stdin().lock();
+    let stdout = std::io::stdout().lock();
+    let ctx = Context {
+        source: Source::Mcp,
+        ..Context::system()
+    };
+    super::mcp::serve(stdin, stdout, &ctx, data_dir)
+}
+
+/// Parse the words of one command (as typed after `partimer`) into a request. Shared by the
+/// command line and the MCP tools, so both accept exactly the same options.
+pub(super) fn request_for(args: &[String], ctx: &Context) -> Result<Request, String> {
+    match parse(args, ctx)?.action {
+        Action::Request(req) => Ok(req),
+        Action::Help | Action::Version => Err("不是查詢或計時指令".into()),
+    }
+}
+
+/// Answer a request the way the command line does (running app, data folder, or read-only).
+pub(super) fn answer(req: &Request, data_dir: Option<PathBuf>, ctx: &Context) -> Reply {
+    match data_dir.or_else(|| ctx.default_dir.clone()) {
+        Some(dir) => execute(req, &dir, ctx, 0),
+        None => Reply::error(
+            req.name(),
+            ErrorKind::Failed,
+            "找不到系統的應用程式資料夾，請用 --data-dir 指定資料夾",
+        ),
+    }
 }
 
 pub fn run(args: Vec<String>, ctx: &Context, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
@@ -82,15 +133,7 @@ pub fn run(args: Vec<String>, ctx: &Context, out: &mut dyn Write, err: &mut dyn 
             0
         }
         Action::Request(req) => {
-            let Some(dir) = parsed.data_dir.or_else(|| ctx.default_dir.clone()) else {
-                let reply = Reply::error(
-                    req.name(),
-                    ErrorKind::Failed,
-                    "找不到系統的應用程式資料夾，請用 --data-dir 指定資料夾",
-                );
-                return print(&reply, json, out, err);
-            };
-            let reply = execute(&req, &dir, ctx, 0);
+            let reply = answer(&req, parsed.data_dir, ctx);
             print(&reply, json, out, err)
         }
     }
@@ -357,7 +400,7 @@ fn execute(req: &Request, dir: &Path, ctx: &Context, depth: u8) -> Reply {
 fn via_app(req: &Request, dir: &Path, ctx: &Context, depth: u8) -> Reply {
     let deadline = Instant::now() + ctx.app_wait;
     loop {
-        match endpoint::send(dir, req) {
+        match endpoint::send(dir, req, ctx.source) {
             Ok((mut reply, ep)) => {
                 reply.mode = Some(Mode::App);
                 reply.app_version = Some(ep.version);
@@ -627,6 +670,9 @@ const HELP: &str = "\
             --date YYYY-MM-DD、--month YYYY-MM、--from YYYY-MM-DD [--to YYYY-MM-DD]
       篩選：-p, --project <專案>、--client <客戶>
   projects [--all]               專案清單（--all 含已封存）
+
+給 AI bot
+  mcp [--data-dir <資料夾>]      在標準輸入／輸出執行 MCP server（工具和上面的指令相同）
 
 其他
   --json                         輸出 JSON（失敗時也是）

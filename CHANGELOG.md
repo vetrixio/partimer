@@ -4,8 +4,14 @@
 
 ### 新增
 
+- **MCP（給 AI bot 接入）**：app 的執行檔本身就是 stdio MCP server，啟動指令是 `partimer mcp`（AppImage 檔本身加 `mcp` 也可以）。工具有 `status`、`start`、`stop`、`pause`、`resume`、`records`、`stats`、`projects`，參數、安全行為與回傳資料和下面的指令完全相同；查詢工具標示為唯讀。沒有工具能讀取或修改 webhook 設定。說明見 README「給 AI bot 接入：MCP」。
 - **用指令操作**：`partimer status`、`start`、`stop`、`pause`、`resume`、`records`、`stats`、`projects`，可加 `--json`。app 開著時指令交給 app 執行（等同按按鈕，畫面立即更新）；app 沒開時直接讀寫資料檔。重複 start、沒在計時就 stop 等不會變更任何東西。統計與紀錄和紀錄視窗的算法相同。說明見 README「用指令操作」。
-- **計時滿一小時通知（webhook）**：設定視窗貼上網址後，每段計時每滿 1 小時（暫停不算）送出一次 `{"event":"partimer.hour_reached","hours":N,"startedAt":"…"}`。網址只存在這台電腦，不會被轉出、備份或匯出。說明見 README「計時滿一小時通知」。
+- **Webhook 通知**：設定視窗貼上網址後，勾選的事件發生時送出一個小小的 JSON（不含專案、客戶、標題與內容）。每種事件各有開關：
+  - 計時每滿 1 小時（`partimer.hour_reached`，預設開，暫停不算）
+  - 開始計時、停止計時（`partimer.started`／`partimer.stopped`，預設關；附 `source`：`app`、`cli` 或 `mcp`；切換專案算一次停止加一次開始）
+  - 暫停超過 N 分鐘（`partimer.paused_too_long`，預設關，N 預設 15，同一次暫停只送一次）
+  - 今日總計達到 N 小時（`partimer.daily_hours_reached`，預設關，N 預設 8，一天一次）
+  - 剛勾選時不補送、app 重開不重送；送不出去時重試 2 次，不影響計時。網址只存在這台電腦，不會被轉出、備份或匯出。說明見 README「Webhook 通知」。
 
 ## v0.1.6 - 2026-11-18
 
