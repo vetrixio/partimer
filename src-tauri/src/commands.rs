@@ -434,6 +434,11 @@ fn settings_view(app: &AppHandle, state: &State<'_, AppState>) -> SettingsView {
             s.data_dir().display().to_string(),
         )
     };
+    // One lock for both fields: two guards in one expression would deadlock.
+    let (webhook_url, webhook_events) = {
+        let hook = crate::lock(&state.webhook);
+        (hook.masked_url(), hook.options().clone())
+    };
     SettingsView {
         autostart_enabled,
         autostart_error: crate::lock(&state.autostart_error).clone().or(probe_error),
@@ -443,8 +448,8 @@ fn settings_view(app: &AppHandle, state: &State<'_, AppState>) -> SettingsView {
         shortcut: crate::lock(&state.shortcut).clone(),
         shortcut_help: platform::shortcut_help(),
         data_dir,
-        webhook_url: crate::lock(&state.webhook).masked_url(),
-        webhook_events: crate::lock(&state.webhook).options().clone(),
+        webhook_url,
+        webhook_events,
     }
 }
 
