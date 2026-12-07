@@ -2684,7 +2684,7 @@ dependencies = [
 
 [[package]]
 name = "partimer"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "chrono",
  "partimer-core",
@@ -2701,7 +2701,7 @@ dependencies = [
 
 [[package]]
 name = "partimer-core"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "chrono",
  "chrono-tz",
