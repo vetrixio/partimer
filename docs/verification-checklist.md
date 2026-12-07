@@ -538,6 +538,10 @@ Use the path from README 「用指令操作」. *(Checked headless only, on Ubun
   - [ ] macOS
   - [ ] Windows
   - [ ] Ubuntu
+- **H8** 本機通知 (Orca, needs Orca running): 設定 → 事件通知 → 本機通知, tick 啟用本機通知, 通知方式 Orca, bot name of a real bot, 儲存, with no webhook URL. Turn on 開始計時: START in the panel puts 「打工人計時器自動通知…事件：partimer.started」 in that bot's Home Chat and the bot takes a turn. An MCP `start`/`stop` puts nothing there. Quit Orca and press START: nothing breaks; after about 35 s the app gives up (log: `partimer: local: … attempt 3 failed: runtime_unavailable`). A webhook URL set as well gets the same events.
+  - [ ] macOS
+  - [ ] Windows
+  - [ ] Ubuntu
 - **M1** Add `partimer mcp` (the full path from README 「給 AI bot 接入：MCP」; for the AppImage the AppImage file plus `mcp`) to an MCP client. `tools/list` shows status, start, stop, pause, resume, records, stats, projects. With the app running, `start` and `stop` update the panel at once; with the app closed they change the data file. Repeating `start` changes nothing; `start` for another project without `switch` is refused.
   - [ ] macOS
   - [ ] Windows

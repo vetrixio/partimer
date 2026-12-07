@@ -114,7 +114,7 @@ fn notifications_get_no_answer_and_unknown_methods_an_error() {
 }
 
 #[test]
-fn tools_are_the_commands_with_read_only_queries_and_nothing_about_the_webhook() {
+fn tools_are_the_commands_with_read_only_queries_and_nothing_about_notifications() {
     let dir = seeded_dir();
     let ctx = ctx_at(utc(T0));
     let r = send(
@@ -140,7 +140,9 @@ fn tools_are_the_commands_with_read_only_queries_and_nothing_about_the_webhook()
         assert_eq!(t["inputSchema"]["additionalProperties"], false);
     }
     let all = r.to_string().to_lowercase();
-    assert!(!all.contains("webhook") && !all.contains("url"), "{all}");
+    for word in ["webhook", "url", "orca", "notify", "通知", "bot"] {
+        assert!(!all.contains(word), "{word}: {all}");
+    }
 }
 
 #[test]

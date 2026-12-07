@@ -162,7 +162,7 @@ fn tick(
         let mut deliveries = hook.on_timer_events(&timer_events, Source::App.as_str());
         deliveries.extend(hook.on_tick(&seen));
         drop(hook);
-        deliveries.into_iter().for_each(send_webhook);
+        deliveries.into_iter().for_each(send);
     }
 
     for reminder in &reminders {
@@ -198,15 +198,17 @@ fn tick(
     Some(snapshot)
 }
 
-/// POST one webhook event on its own thread: retries wait there, and a failure only logs.
-pub(crate) fn send_webhook(d: Delivery) {
+/// Send one event (webhook POST or 本機通知) on its own thread: retries wait there, and a
+/// failure only logs.
+pub(crate) fn send(d: Delivery) {
+    let channel = d.channel();
     let spawned = thread::Builder::new()
-        .name("partimer-webhook".into())
+        .name("partimer-notify".into())
         .spawn(move || {
             let _ = webhook::deliver(&d, &webhook::Retry::default());
         });
     if let Err(e) = spawned {
-        eprintln!("partimer: webhook: cannot start the sender: {e}");
+        eprintln!("partimer: {channel}: cannot start the sender: {e}");
     }
 }
 

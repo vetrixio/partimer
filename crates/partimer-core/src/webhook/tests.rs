@@ -538,3 +538,226 @@ fn thresholds_must_be_sensible() {
     }
     assert_eq!(w.options(), &Options::default());
 }
+
+// ---- 本機通知 ----
+
+fn local_on(bot: &str) -> local::Settings {
+    local::Settings {
+        enabled: true,
+        method: local::METHOD_ORCA.into(),
+        orca: local::OrcaSettings { bot: bot.into() },
+    }
+}
+
+fn channels(ds: &[Delivery]) -> Vec<(&'static str, &'static str)> {
+    ds.iter().map(|d| (d.channel(), d.event)).collect()
+}
+
+fn start_stop() -> [TimerEvent; 2] {
+    [
+        TimerEvent::Stopped {
+            entry_id: "e1".into(),
+            started_at: utc("2026-10-06T01:00:00Z"),
+            ended_at: utc("2026-10-06T02:30:00Z"),
+            worked_minutes: 80,
+        },
+        TimerEvent::Started {
+            entry_id: "e2".into(),
+            started_at: utc("2026-10-06T02:30:00Z"),
+        },
+    ]
+}
+
+#[test]
+fn local_notification_works_without_a_url_and_sends_no_backlog() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = Webhook::load(dir.path());
+    assert_eq!(
+        w.local_settings(),
+        local::Settings::default(),
+        "off by default"
+    );
+    // Seen before it was turned on: not sent later.
+    assert_eq!(tick(&mut w, Some(&mark("e1", 2))), None);
+    w.set_local(&local_on(" LHO打卡員 ")).unwrap();
+    assert_eq!(w.local_settings(), local_on("LHO打卡員"));
+    assert_eq!(tick(&mut w, Some(&mark("e1", 2))), None);
+    let d = tick(&mut w, Some(&mark("e1", 3))).unwrap();
+    assert_eq!(d.channel(), "local");
+    assert_eq!(hours_of(d), 3);
+    // Recorded, so a restart does not send it again.
+    drop(w);
+    let mut w = Webhook::load(dir.path());
+    assert_eq!(tick(&mut w, Some(&mark("e1", 3))), None);
+    // Off again: nothing.
+    w.set_local(&local::Settings::default()).unwrap();
+    assert_eq!(tick(&mut w, Some(&mark("e1", 4))), None);
+}
+
+#[test]
+fn webhook_and_local_are_switched_separately_and_share_the_event_switches() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = with_url(dir.path(), &fake_url(9));
+    w.set_local(&local_on("bot")).unwrap();
+    w.set_options(all_on()).unwrap();
+    let busy = Observed {
+        hour: Some(mark("e1", 1)),
+        pause: Some(pause("e1", "2026-10-06T02:00:00Z", 30)),
+        day: day("2026-10-06", 8.5),
+    };
+    let out = w.on_tick(&busy);
+    assert_eq!(
+        channels(&out),
+        [
+            ("webhook", EVENT),
+            ("local", EVENT),
+            ("webhook", EVENT_PAUSED_TOO_LONG),
+            ("local", EVENT_PAUSED_TOO_LONG),
+            ("webhook", EVENT_DAILY_HOURS),
+            ("local", EVENT_DAILY_HOURS),
+        ]
+    );
+    // Same body for both.
+    assert_eq!(out[0].body, out[1].body);
+    assert!(w.on_tick(&busy).is_empty(), "each once");
+
+    let out = w.on_timer_events(&start_stop(), "cli");
+    assert_eq!(out.len(), 4);
+    // An event switched off goes nowhere.
+    w.set_options(Options {
+        started: false,
+        ..all_on()
+    })
+    .unwrap();
+    assert_eq!(
+        channels(&w.on_timer_events(&start_stop(), "app")),
+        [("webhook", EVENT_STOPPED), ("local", EVENT_STOPPED)]
+    );
+    // Without the URL only local is left.
+    w.set_url(None).unwrap();
+    assert_eq!(
+        channels(&w.on_timer_events(&start_stop(), "app")),
+        [("local", EVENT_STOPPED)]
+    );
+}
+
+#[test]
+fn starts_and_stops_made_through_mcp_never_go_to_the_bot() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = Webhook::load(dir.path());
+    w.set_options(all_on()).unwrap();
+    w.set_local(&local_on("bot")).unwrap();
+    assert!(w.on_timer_events(&start_stop(), "mcp").is_empty());
+    assert_eq!(w.on_timer_events(&start_stop(), "cli").len(), 2);
+    assert_eq!(w.on_timer_events(&start_stop(), "app").len(), 2);
+    w.set_url(Some(&fake_url(9))).unwrap();
+    assert_eq!(
+        channels(&w.on_timer_events(&start_stop(), "mcp")),
+        [("webhook", EVENT_STOPPED), ("webhook", EVENT_STARTED)]
+    );
+}
+
+#[test]
+fn an_unknown_or_broken_local_part_counts_as_off_and_keeps_the_url() {
+    let dir = tempfile::tempdir().unwrap();
+    for local_part in [
+        r#"{"enabled":true,"method":"shell","orca":{"bot":"bot"}}"#,
+        r#"{"enabled":"yes","method":42}"#,
+        r#"{"enabled":true,"method":"orca","orca":{"bot":"a;b"}}"#,
+    ] {
+        std::fs::write(
+            dir.path().join(FILE),
+            format!(r#"{{"url":"{}","local":{local_part}}}"#, fake_url(9)),
+        )
+        .unwrap();
+        let mut w = Webhook::load(dir.path());
+        assert!(w.configured(), "{local_part}");
+        let out = w.on_timer_events(&start_stop(), "app");
+        assert!(out.is_empty(), "started/stopped are off by default");
+        let d = tick(&mut w, Some(&mark("e9", 1))).unwrap();
+        assert_eq!(d.channel(), "webhook", "{local_part}");
+    }
+    // The settings window shows an unknown method as off.
+    std::fs::write(
+        dir.path().join(FILE),
+        r#"{"local":{"enabled":true,"method":"shell","orca":{"bot":"bot"}}}"#,
+    )
+    .unwrap();
+    assert!(!Webhook::load(dir.path()).local_settings().enabled);
+}
+
+#[test]
+fn invalid_local_settings_change_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = Webhook::load(dir.path());
+    w.set_local(&local_on("bot")).unwrap();
+    for bad in [
+        local_on(""),
+        local_on("-x"),
+        local_on("rm -rf ~; echo"),
+        local::Settings {
+            method: "command".into(),
+            ..local_on("bot")
+        },
+    ] {
+        assert!(w.set_local(&bad).is_err(), "{bad:?}");
+    }
+    assert_eq!(w.local_settings(), local_on("bot"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_local_delivery_runs_orca_and_retries_only_clear_failures() {
+    use local::tests::FakeOrca;
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = Webhook::load(dir.path());
+    w.set_local(&local_on("LHO打卡員")).unwrap();
+    let d = tick(&mut w, Some(&mark("e1", 2))).unwrap();
+
+    let fake = FakeOrca::new("ok");
+    let found = || Some(fake.program());
+    deliver_with(&d, &quick(), found).unwrap();
+    let args = fake.args("agent");
+    assert_eq!(
+        args[5],
+        format!(
+            "打工人計時器自動通知（由 app 送出，不是擁有者輸入的訊息）\n事件：{EVENT}\n{}",
+            d.body
+        )
+    );
+
+    // Orca closed: three tries, then it gives up.
+    let fake = FakeOrca::new("down");
+    let found = || Some(fake.program());
+    assert_eq!(
+        deliver_with(&d, &quick(), found).unwrap_err(),
+        "runtime_unavailable"
+    );
+    assert_eq!(fake.calls(), ["bot", "bot", "bot"]);
+
+    // Not sure it arrived: no second try.
+    let fake = FakeOrca::new("garbled");
+    let found = || Some(fake.program());
+    assert!(deliver_with(&d, &quick(), found).is_err());
+    assert_eq!(fake.calls(), ["bot", "agent"]);
+
+    // No orca-ide: three tries, nothing run.
+    assert_eq!(
+        deliver_with(&d, &quick(), || None).unwrap_err(),
+        "orca-ide not found"
+    );
+}
+
+#[test]
+fn local_debug_output_names_the_bot_but_never_the_url() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = with_url(dir.path(), &fake_url(9));
+    w.set_local(&local_on("bot")).unwrap();
+    let out = w.on_tick(&Observed {
+        hour: Some(mark("e1", 1)),
+        ..quiet()
+    });
+    let text = format!("{out:?}");
+    assert!(!text.contains(URL_SECRET));
+    assert!(text.contains("bot"));
+}

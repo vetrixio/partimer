@@ -187,9 +187,24 @@ export interface SettingsView {
   /** The webhook URL masked to scheme and host; null when not set. */
   webhookUrl: string | null;
   webhookEvents: WebhookEvents;
+  /** 本機通知; an unknown method arrives as off. */
+  localNotify: LocalNotify;
+  /** Whether the app found `orca-ide` (for a hint next to the Orca method). */
+  orcaCliFound: boolean;
 }
 
-/** Which webhook events are sent (one URL for all), and their thresholds. */
+/** The 通知方式 the app knows. */
+export type LocalNotifyMethod = "orca";
+
+/** 本機通知: the same events as the webhook, sent to a program on this computer. */
+export interface LocalNotify {
+  enabled: boolean;
+  method: LocalNotifyMethod;
+  /** Orca's own fields. */
+  orca: { bot: string };
+}
+
+/** Which events are sent (to the webhook and to 本機通知), and their thresholds. */
 export interface WebhookEvents {
   hourReached: boolean;
   started: boolean;
@@ -265,6 +280,7 @@ export const api = {
   /** null clears it. */
   setWebhookUrl: (url: string | null) => invoke<SettingsView>("set_webhook_url", { url }),
   setWebhookEvents: (events: WebhookEvents) => invoke<SettingsView>("set_webhook_events", { events }),
+  setLocalNotify: (settings: LocalNotify) => invoke<SettingsView>("set_local_notify", { settings }),
   openDataFolder: () => invoke<void>("open_data_folder"),
   /** Native dialogs on the Rust side; null when the user cancels, else a success message. */
   transferOut: () => invoke<string | null>("transfer_out"),

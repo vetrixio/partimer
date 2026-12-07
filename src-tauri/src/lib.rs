@@ -30,7 +30,8 @@ pub struct AppState {
     /// Command-line control (see `control`): the instance lock on the data folder, held for
     /// the whole run, and the local listener.
     pub control: Mutex<control::Control>,
-    /// The hour webhook's URL and what was sent (see `partimer_core::webhook`).
+    /// The webhook's URL, 本機通知, the event switches and what was sent (see
+    /// `partimer_core::webhook`).
     pub webhook: Mutex<partimer_core::webhook::Webhook>,
 }
 
@@ -203,6 +204,7 @@ pub fn run() {
             commands::set_hourly_reminder,
             commands::set_webhook_url,
             commands::set_webhook_events,
+            commands::set_local_notify,
             commands::open_data_folder,
             commands::open_window,
             commands::toggle_panel,

@@ -46,8 +46,12 @@ pub struct SettingsView {
     /// The hour webhook's URL masked to scheme and host (`None`: not set). The full URL never
     /// leaves the backend.
     pub webhook_url: Option<String>,
-    /// Which webhook events are sent, and their thresholds.
+    /// Which events are sent (to the webhook and to 本機通知), and their thresholds.
     pub webhook_events: partimer_core::webhook::Options,
+    /// 本機通知: on/off, 通知方式 and that method's fields (an unknown method shows as off).
+    pub local_notify: partimer_core::webhook::local::Settings,
+    /// Whether `orca-ide` was found, for a hint next to the Orca method.
+    pub orca_cli_found: bool,
 }
 
 pub(crate) fn session<'a>(state: &'a State<'_, AppState>) -> MutexGuard<'a, Session<RealFs>> {
@@ -434,10 +438,14 @@ fn settings_view(app: &AppHandle, state: &State<'_, AppState>) -> SettingsView {
             s.data_dir().display().to_string(),
         )
     };
-    // One lock for both fields: two guards in one expression would deadlock.
-    let (webhook_url, webhook_events) = {
+    // One lock for all fields: two guards in one expression would deadlock.
+    let (webhook_url, webhook_events, local_notify) = {
         let hook = crate::lock(&state.webhook);
-        (hook.masked_url(), hook.options().clone())
+        (
+            hook.masked_url(),
+            hook.options().clone(),
+            hook.local_settings(),
+        )
     };
     SettingsView {
         autostart_enabled,
@@ -450,6 +458,8 @@ fn settings_view(app: &AppHandle, state: &State<'_, AppState>) -> SettingsView {
         data_dir,
         webhook_url,
         webhook_events,
+        local_notify,
+        orca_cli_found: partimer_core::webhook::local::find_orca().is_some(),
     }
 }
 
@@ -523,6 +533,19 @@ pub fn set_webhook_url(
 ) -> Res<SettingsView> {
     let url = url.filter(|u| !u.trim().is_empty());
     crate::lock(&state.webhook).set_url(url.as_deref())?;
+    settings_changed(&app);
+    Ok(settings_view(&app, &state))
+}
+
+/// Turn 本機通知 on or off, pick its 通知方式 and fill that method's fields. Only the
+/// settings window can call this; there is no field for a command.
+#[tauri::command]
+pub fn set_local_notify(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    settings: partimer_core::webhook::local::Settings,
+) -> Res<SettingsView> {
+    crate::lock(&state.webhook).set_local(&settings)?;
     settings_changed(&app);
     Ok(settings_view(&app, &state))
 }

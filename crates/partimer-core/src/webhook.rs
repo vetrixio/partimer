@@ -23,6 +23,11 @@
 //! - Starts and stops are noticed when the app saves them (see `Session::take_timer_events`);
 //!   a start or stop made from the command line while the app was closed is not sent later.
 //! - Sending happens off the app's threads with a few retries; failures change nothing else.
+//!
+//! The same events can also go to a program on this computer (本機通知, see `local`), on
+//! its own switch and without a URL. Both share the switches, thresholds and the record of
+//! what was seen. Starts and stops made through MCP are not sent there: the bot that would
+//! be woken is the one that made them.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -33,6 +38,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::model::Id;
+
+pub mod local;
 
 pub const FILE: &str = "webhook.json";
 pub const EVENT: &str = "partimer.hour_reached";
@@ -167,12 +174,31 @@ struct Stored {
     last_pause: Option<PauseSent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_daily: Option<NaiveDate>,
+    /// 本機通知. A part that cannot be read counts as off instead of losing the URL.
+    #[serde(default, deserialize_with = "lenient")]
+    local: local::Settings,
 }
 
-/// One POST to make.
+fn lenient<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
+{
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+/// Where a delivery goes.
+#[derive(Clone, PartialEq, Eq)]
+enum To {
+    Webhook(String),
+    Local(local::Target),
+}
+
+/// One event to send: a POST to the webhook or a 本機通知.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Delivery {
-    url: String,
+    to: To,
     pub body: String,
     /// The event name, for logs.
     pub event: &'static str,
@@ -181,10 +207,24 @@ pub struct Delivery {
 // Never print the URL, not even in debug output.
 impl std::fmt::Debug for Delivery {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let to = match &self.to {
+            To::Webhook(_) => "webhook <hidden>".to_string(),
+            To::Local(t) => format!("{t:?}"),
+        };
         f.debug_struct("Delivery")
-            .field("url", &"<hidden>")
+            .field("to", &to)
             .field("body", &self.body)
             .finish()
+    }
+}
+
+impl Delivery {
+    /// `webhook` or `local`, for logs and tests.
+    pub fn channel(&self) -> &'static str {
+        match self.to {
+            To::Webhook(_) => "webhook",
+            To::Local(_) => "local",
+        }
     }
 }
 
@@ -297,6 +337,48 @@ impl Webhook {
         Ok(())
     }
 
+    /// 本機通知 as the settings window shows it (an unknown method shows as off).
+    pub fn local_settings(&self) -> local::Settings {
+        self.stored.local.shown()
+    }
+
+    /// Change 本機通知 and save. Nothing already seen is sent because of it.
+    pub fn set_local(&mut self, settings: &local::Settings) -> Result<(), String> {
+        let settings = settings.check()?;
+        let before = std::mem::replace(&mut self.stored.local, settings);
+        if let Err(e) = self.save() {
+            self.stored.local = before;
+            return Err(format!("無法儲存本機通知設定：{e}"));
+        }
+        Ok(())
+    }
+
+    /// Where events go now.
+    fn targets(&self) -> Vec<To> {
+        let mut out = Vec::new();
+        if let Some(url) = &self.stored.url {
+            out.push(To::Webhook(url.clone()));
+        }
+        if let Some(t) = self.stored.local.target() {
+            out.push(To::Local(t));
+        }
+        out
+    }
+
+    /// Each event to each target.
+    fn fan_out(items: Vec<(&'static str, String)>, targets: &[To]) -> Vec<Delivery> {
+        items
+            .into_iter()
+            .flat_map(|(event, body)| {
+                targets.iter().map(move |to| Delivery {
+                    to: to.clone(),
+                    body: body.clone(),
+                    event,
+                })
+            })
+            .collect()
+    }
+
     /// Change the switches and thresholds and save. Nothing already seen is sent because of it.
     pub fn set_options(&mut self, options: Options) -> Result<(), String> {
         options.check()?;
@@ -308,8 +390,8 @@ impl Webhook {
         Ok(())
     }
 
-    /// Called every tick with what the session shows now. Returns the POSTs to make: each
-    /// hour of an entry, each pause and each day at most once.
+    /// Called every tick with what the session shows now. Returns what to send: each hour of
+    /// an entry, each pause and each day at most once (to each target).
     pub fn on_tick(&mut self, seen: &Observed) -> Vec<Delivery> {
         let mut out = Vec::new();
         let mut changed = false;
@@ -382,9 +464,10 @@ impl Webhook {
             }
         }
 
-        let Some(url) = self.stored.url.clone() else {
+        let targets = self.targets();
+        if targets.is_empty() {
             return Vec::new();
-        };
+        }
         // Recorded before sending, so a crash or restart never sends it again.
         if changed && let Err(e) = self.save() {
             eprintln!(
@@ -392,36 +475,29 @@ impl Webhook {
                 e.kind()
             );
         }
-        out.into_iter()
-            .map(|(event, body)| Delivery {
-                url: url.clone(),
-                body,
-                event,
-            })
-            .collect()
+        Self::fan_out(out, &targets)
     }
 
-    /// Starts and stops the session reported, made by `source` (`app`, `cli`, `mcp`).
+    /// Starts and stops the session reported, made by `source` (`app`, `cli`, `mcp`). Those
+    /// made through MCP go to the webhook only.
     pub fn on_timer_events(&self, events: &[TimerEvent], source: &str) -> Vec<Delivery> {
-        let Some(url) = self.stored.url.as_ref() else {
+        let mut targets = self.targets();
+        if source == crate::control::Source::Mcp.as_str() {
+            targets.retain(|t| matches!(t, To::Webhook(_)));
+        }
+        if targets.is_empty() {
             return Vec::new();
-        };
+        }
         let o = &self.stored.events;
-        events
+        let items = events
             .iter()
             .filter(|e| match e {
                 TimerEvent::Started { .. } => o.started,
                 TimerEvent::Stopped { .. } => o.stopped,
             })
-            .map(|e| {
-                let (event, body) = timer_payload(e, source);
-                Delivery {
-                    url: url.clone(),
-                    body,
-                    event,
-                }
-            })
-            .collect()
+            .map(|e| timer_payload(e, source))
+            .collect();
+        Self::fan_out(items, &targets)
     }
 
     fn save(&self) -> io::Result<()> {
@@ -436,6 +512,7 @@ pub struct Retry {
     pub attempts: u32,
     /// Wait before the 2nd, 3rd … attempt (the last value repeats).
     pub delays: Vec<Duration>,
+    /// For one request, or for each command of a 本機通知.
     pub timeout: Duration,
 }
 
@@ -463,7 +540,7 @@ fn describe(e: &ureq::Error) -> String {
 }
 
 /// POST once; `Ok` on a 2xx answer.
-fn post(d: &Delivery, timeout: Duration) -> Result<(), String> {
+fn post(url: &str, d: &Delivery, timeout: Duration) -> Result<(), String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
         // A webhook answers itself; following a redirect could send the hour elsewhere.
@@ -472,7 +549,7 @@ fn post(d: &Delivery, timeout: Duration) -> Result<(), String> {
         .build()
         .into();
     let response = agent
-        .post(&d.url)
+        .post(url)
         .header("Content-Type", "application/json")
         .send(d.body.as_bytes())
         .map_err(|e| describe(&e))?;
@@ -484,23 +561,46 @@ fn post(d: &Delivery, timeout: Duration) -> Result<(), String> {
     }
 }
 
-/// Deliver with retries (blocking). Returns the last failure when every attempt failed.
+/// Deliver with retries (blocking). Returns the last failure when every attempt failed, or
+/// when a 本機通知 may already have arrived (it is not tried again then).
 pub fn deliver(d: &Delivery, retry: &Retry) -> Result<(), String> {
+    deliver_with(d, retry, local::find_orca)
+}
+
+fn deliver_with(
+    d: &Delivery,
+    retry: &Retry,
+    find_orca: impl Fn() -> Option<PathBuf>,
+) -> Result<(), String> {
     let mut last = String::new();
     for attempt in 0..retry.attempts.max(1) {
         if attempt > 0 {
             let i = (attempt as usize - 1).min(retry.delays.len().saturating_sub(1));
             std::thread::sleep(retry.delays.get(i).copied().unwrap_or_default());
         }
-        match post(d, retry.timeout) {
+        let (result, again) = match &d.to {
+            To::Webhook(url) => (post(url, d, retry.timeout), true),
+            To::Local(target) => {
+                let text = local::message(d.event, &d.body);
+                match local::send(target, &text, find_orca().as_deref(), retry.timeout) {
+                    Ok(()) => (Ok(()), true),
+                    Err(f) => (Err(f.reason), f.retry),
+                }
+            }
+        };
+        match result {
             Ok(()) => return Ok(()),
             Err(e) => {
                 eprintln!(
-                    "partimer: webhook: {} attempt {} failed: {e}",
+                    "partimer: {}: {} attempt {} failed: {e}",
+                    d.channel(),
                     d.event,
                     attempt + 1
                 );
                 last = e;
+                if !again {
+                    break;
+                }
             }
         }
     }

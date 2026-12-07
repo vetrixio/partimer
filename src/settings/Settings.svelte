@@ -1,5 +1,6 @@
 <!--
-  Settings window (spec §8): autostart, floating clock, hourly reminder, webhook, shortcut status,
+  Settings window (spec §8): autostart, floating clock, hourly reminder, event notifications
+  (webhook and 本機通知), shortcut status,
   client/project management and the data folder button.
 -->
 <script lang="ts">
@@ -7,6 +8,8 @@
   import {
     api,
     onStateChanged,
+    type LocalNotify,
+    type LocalNotifyMethod,
     type SettingsView,
     type WebhookEvents,
     type WidgetSettings,
@@ -24,6 +27,8 @@
   let transferring = $state(false);
   /** The webhook URL being typed; sent once and then cleared, never shown back. */
   let webhookInput = $state("");
+  /** The bot name being typed; null when it shows the stored one. */
+  let botInput = $state<string | null>(null);
   /** Slider value while dragging; null when it follows the stored value. */
   let dragOpacity = $state<number | null>(null);
 
@@ -78,6 +83,13 @@
     return run(() => {
       if (!view) return api.getSettings();
       return api.setWebhookEvents({ ...view.webhookEvents, ...patch });
+    });
+  }
+
+  function setLocal(patch: Partial<LocalNotify>) {
+    return run(() => {
+      if (!view) return api.getSettings();
+      return api.setLocalNotify({ ...view.localNotify, ...patch });
     });
   }
 
@@ -217,40 +229,10 @@
     </section>
 
     <section>
-      <h2>Webhook 通知</h2>
+      <h2>事件通知</h2>
       <p class="hint">
-        勾選的事件發生時，把時間與時數送到這個網址，不含專案、客戶、標題與內容。
-        網址等同密碼，只存在這台電腦，不會跟著轉出資料或 CSV 帶走。
+        勾選的事件發生時，把時間與時數送出，不含專案、客戶、標題與內容。可以送到 webhook 網址、本機通知，或兩邊都送，各自開關。
       </p>
-      <p>
-        目前：{#if view.webhookUrl}已設定 <span class="masked">{view.webhookUrl}</span>{:else}未設定（不會傳送）{/if}
-      </p>
-      <form
-        class="actions"
-        onsubmit={(e) => {
-          e.preventDefault();
-          const url = webhookInput;
-          void run(() => api.setWebhookUrl(url)).then(() => {
-            if (!message) webhookInput = "";
-          });
-        }}
-      >
-        <input
-          type="password"
-          autocomplete="off"
-          spellcheck="false"
-          placeholder="貼上 webhook 網址（https://…）"
-          aria-label="webhook 網址"
-          bind:value={webhookInput}
-          disabled={busy}
-        />
-        <button type="submit" disabled={busy || webhookInput.trim() === ""}>儲存</button>
-        {#if view.webhookUrl}
-          <button type="button" disabled={busy} onclick={() => void run(() => api.setWebhookUrl(null))}>
-            清除
-          </button>
-        {/if}
-      </form>
       <h3>要送哪些事件</h3>
       <label class="check">
         <input
@@ -329,8 +311,96 @@
         />
         小時（一天一次）
       </label>
+      <h3>Webhook</h3>
+      <p class="hint">網址等同密碼，只存在這台電腦，不會跟著轉出資料或 CSV 帶走。</p>
+      <p>
+        目前：{#if view.webhookUrl}已設定 <span class="masked">{view.webhookUrl}</span>{:else}未設定（不會傳送）{/if}
+      </p>
+      <form
+        class="actions"
+        onsubmit={(e) => {
+          e.preventDefault();
+          const url = webhookInput;
+          void run(() => api.setWebhookUrl(url)).then(() => {
+            if (!message) webhookInput = "";
+          });
+        }}
+      >
+        <input
+          type="password"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="貼上 webhook 網址（https://…）"
+          aria-label="webhook 網址"
+          bind:value={webhookInput}
+          disabled={busy}
+        />
+        <button type="submit" disabled={busy || webhookInput.trim() === ""}>儲存</button>
+        {#if view.webhookUrl}
+          <button type="button" disabled={busy} onclick={() => void run(() => api.setWebhookUrl(null))}>
+            清除
+          </button>
+        {/if}
+      </form>
+      <h3>本機通知</h3>
       <p class="hint">
-        沒設定網址或沒勾選就不送；剛勾選時不補送之前的事件。app 沒開時用指令開始／停止的計時，事後不會補送。
+        不經外部伺服器，直接通知這台電腦上的程式。app 只會執行所選方式固定的指令，不能自己填指令。
+      </p>
+      <label class="check">
+        <input
+          type="checkbox"
+          checked={view.localNotify.enabled}
+          disabled={busy}
+          onchange={(e) => {
+            const enabled = e.currentTarget.checked;
+            const bot = (botInput ?? view?.localNotify.orca.bot ?? "").trim();
+            void setLocal({ enabled, orca: { bot } }).then(() => {
+              if (!message) botInput = null;
+            });
+          }}
+        />
+        啟用本機通知
+      </label>
+      <label class="field">
+        通知方式
+        <select
+          value={view.localNotify.method}
+          disabled={busy}
+          onchange={(e) => void setLocal({ method: e.currentTarget.value as LocalNotifyMethod })}
+        >
+          <option value="orca">Orca（叫醒 Orca 的 bot）</option>
+        </select>
+      </label>
+      {#if view.localNotify.method === "orca"}
+        <form
+          class="actions"
+          onsubmit={(e) => {
+            e.preventDefault();
+            const bot = (botInput ?? "").trim();
+            void setLocal({ orca: { bot } }).then(() => {
+              if (!message) botInput = null;
+            });
+          }}
+        >
+          <input
+            type="text"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="bot 名稱，例如 LHO打卡員"
+            aria-label="Orca bot 名稱"
+            value={botInput ?? view.localNotify.orca.bot}
+            oninput={(e) => (botInput = e.currentTarget.value)}
+            disabled={busy}
+          />
+          <button type="submit" disabled={busy || botInput === null}>儲存</button>
+        </form>
+        <p class="hint">
+          送到這個 bot 的 Home Chat（等於在那裡留一則訊息，會叫醒它）。由 MCP 做的開始／停止不會送給 bot。
+          {#if !view.orcaCliFound}<br /><span class="warn">找不到 orca-ide 指令（~/.local/bin/orca-ide），請先安裝並打開 Orca。</span>{/if}
+        </p>
+      {/if}
+      <p class="hint">
+        網址和本機通知都沒開就不送；剛勾選或剛啟用時不補送之前的事件。Orca 沒開時會稍後重試兩次，之後放棄，不影響計時。app 沒開時用指令開始／停止的計時，事後不會補送。
       </p>
     </section>
 
@@ -448,8 +518,21 @@
   .check input.num {
     width: 5em;
   }
-  .actions input[type="password"] {
+  .actions input[type="password"],
+  .actions input[type="text"] {
     flex: 1;
     min-width: 0;
+  }
+  .field {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    margin: 4px 0;
+  }
+  .field select {
+    width: auto;
+  }
+  .warn {
+    color: var(--danger);
   }
 </style>

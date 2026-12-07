@@ -14,6 +14,10 @@ dirs = "=7.0.0"
 # The hour webhook (https). No gzip: the answer is not read.
 ureq = { version = "=3.6.0", default-features = false, features = ["rustls"] }
 
+[target.'cfg(unix)'.dependencies]
+# 本機通知: stop a timed-out orca-ide together with anything it started.
+libc = "=0.2.191"
+
 [dev-dependencies]
 chrono-tz = "=0.10.4"
 tempfile = "=3.27.0"

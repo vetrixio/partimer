@@ -2706,6 +2706,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "dirs 7.0.0",
+ "libc",
  "serde",
  "serde_json",
  "tempfile",

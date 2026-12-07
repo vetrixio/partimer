@@ -68,7 +68,7 @@ fn answer(app: &AppHandle, req: Request, source: Source) -> Reply {
         let mut deliveries = hook.on_timer_events(&before, Source::App.as_str());
         deliveries.extend(hook.on_timer_events(&made, source.as_str()));
         drop(hook);
-        deliveries.into_iter().for_each(ticker::send_webhook);
+        deliveries.into_iter().for_each(ticker::send);
     }
     if reply.changed {
         commands::changed(app);
