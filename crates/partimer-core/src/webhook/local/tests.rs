@@ -80,6 +80,7 @@ mod fake {
     }
 
     const SCRIPT: &str = r#"#!/bin/sh
+[ "$1" = probe ] && exit 0
 d=$(dirname "$0")
 echo "$1" >> "$d/calls"
 printf '%s\0' "$@" > "$d/args.$1"
@@ -109,6 +110,16 @@ esac
             let program = dir.path().join("orca-ide");
             std::fs::write(&program, SCRIPT).unwrap();
             std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            // Another test thread forking right now briefly holds the file open for writing
+            // (until its exec), and running it then fails with ETXTBSY: wait that out.
+            for _ in 0..200 {
+                match std::process::Command::new(&program).arg("probe").status() {
+                    Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                        std::thread::sleep(Duration::from_millis(10))
+                    }
+                    _ => break,
+                }
+            }
             let fake = FakeOrca { dir };
             fake.set_mode(mode);
             fake
