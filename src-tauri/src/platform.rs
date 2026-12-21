@@ -24,6 +24,44 @@ pub unsafe fn prefer_x11_backend() {
     let _ = GDK_BACKEND_SET_BY_US.set(set);
 }
 
+/// WebKitGTK setting that hands finished frames from the web process to the window through
+/// shared memory instead of a mapped GPU buffer. Pages are still drawn on the GPU.
+#[cfg(target_os = "linux")]
+const FORCE_SHM: &str = "WEBKIT_DMABUF_RENDERER_FORCE_SHM";
+
+/// Linux on the `vmwgfx` virtual GPU (VMware guests, VirtualBox's VMSVGA): WebKitGTK's window
+/// keeps the last frame's GPU buffer mapped, vmwgfx then answers the web process's next draw
+/// with EBUSY, and Mesa retries for ever. Every page stops after its first frame or two, so
+/// the records and settings windows stay blank (https://bugs.webkit.org/show_bug.cgi?id=333696).
+/// Handing frames over through shared memory avoids the mapping. Unless the user set the
+/// variable; other GPUs are left alone.
+///
+/// # Safety
+/// Must run before any other thread exists (first statements of `main`): it sets an
+/// environment variable.
+pub unsafe fn avoid_vmwgfx_frame_stall() {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os(FORCE_SHM).is_none() && has_vmwgfx_gpu(Path::new("/sys/class/drm")) {
+        // SAFETY: guaranteed single-threaded by the caller.
+        unsafe { std::env::set_var(FORCE_SHM, "1") };
+        eprintln!("partimer: vmwgfx GPU found, setting {FORCE_SHM}=1");
+    }
+}
+
+/// Whether a DRM device under `drm_class` (`/sys/class/drm`) is driven by `vmwgfx`. Goes by
+/// the kernel driver, not by "is this a VMware machine": the stall belongs to the driver, and
+/// a VM with a passed-through GPU does not have it.
+#[cfg(any(target_os = "linux", test))]
+fn has_vmwgfx_gpu(drm_class: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(drm_class) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        std::fs::read_link(entry.path().join("device/driver"))
+            .is_ok_and(|driver| driver.file_name() == Some(OsStr::new("vmwgfx")))
+    })
+}
+
 /// Windows: release builds are GUI programs with no console, so `partimer status` typed in a
 /// terminal would print nothing. Attach to the terminal it was started from, if any.
 #[cfg(windows)]
@@ -142,6 +180,73 @@ mod tests {
         // Changed since, or already gone: leave it alone.
         assert!(!should_strip_gdk_backend(true, Some(OsStr::new("wayland"))));
         assert!(!should_strip_gdk_backend(true, None));
+    }
+
+    /// A fake `/sys/class/drm`: each `(entry, driver)` gets `entry/device/driver` pointing at
+    /// `../../bus/pci/drivers/<driver>` like the real one; `None` leaves the link out (the
+    /// connector entries such as `card0-Virtual-1` have none).
+    #[cfg(unix)]
+    fn fake_drm_class(name: &str, entries: &[(&str, Option<&str>)]) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "partimer-drm-{name}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        for (entry, driver) in entries {
+            let device = root.join(entry).join("device");
+            std::fs::create_dir_all(&device).unwrap();
+            if let Some(driver) = driver {
+                std::os::unix::fs::symlink(
+                    format!("../../bus/pci/drivers/{driver}"),
+                    device.join("driver"),
+                )
+                .unwrap();
+            }
+        }
+        root
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn vmwgfx_is_found_by_its_driver_link() {
+        let vm = fake_drm_class(
+            "vm",
+            &[
+                ("card0", Some("vmwgfx")),
+                ("card0-Virtual-1", None),
+                ("renderD128", Some("vmwgfx")),
+            ],
+        );
+        assert!(has_vmwgfx_gpu(&vm));
+        // Only the render node is enough.
+        let render_only = fake_drm_class("render", &[("renderD128", Some("vmwgfx"))]);
+        assert!(has_vmwgfx_gpu(&render_only));
+        let _ = std::fs::remove_dir_all(vm);
+        let _ = std::fs::remove_dir_all(render_only);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn other_gpus_and_missing_sysfs_are_not_vmwgfx() {
+        let intel = fake_drm_class(
+            "intel",
+            &[
+                ("card1", Some("i915")),
+                ("card1-eDP-1", None),
+                ("renderD128", Some("i915")),
+            ],
+        );
+        assert!(!has_vmwgfx_gpu(&intel));
+        // A driver whose name merely contains "vmwgfx" is someone else.
+        let lookalike = fake_drm_class("lookalike", &[("card0", Some("vmwgfx_ng"))]);
+        assert!(!has_vmwgfx_gpu(&lookalike));
+        let empty = fake_drm_class("empty", &[]);
+        assert!(!has_vmwgfx_gpu(&empty));
+        assert!(!has_vmwgfx_gpu(&empty.join("no-such-dir")));
+        for dir in [intel, lookalike, empty] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     #[test]
