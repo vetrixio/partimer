@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.1.8 - 未發佈
+
+### 修正
+
+- Linux 虛擬機（VMware，或 VirtualBox 的 VMSVGA 顯示卡，核心驅動 `vmwgfx`）：紀錄、設定視窗不再一片空白，浮動小時鐘與面板也不再停在第一個畫面。WebKitGTK 在這種顯示卡上畫一兩格就會卡住（[WebKit bug 333696](https://bugs.webkit.org/show_bug.cgi?id=333696)），app 偵測到 `vmwgfx` 時改用共用記憶體交付畫面（`WEBKIT_DMABUF_RENDERER_FORCE_SHM=1`），網頁仍用顯示卡繪製。自己設定過這個環境變數就照你的設定；其他顯示卡不受影響。
+
 ## v0.1.7 - 2026-12-08
 
 ### 新增

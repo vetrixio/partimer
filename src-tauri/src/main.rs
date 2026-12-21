@@ -13,6 +13,9 @@ fn main() {
         std::process::exit(partimer_core::control::cli::main(args));
     }
     // SAFETY: before any other thread exists (the command-line path above starts none).
-    unsafe { partimer_lib::platform::prefer_x11_backend() };
+    unsafe {
+        partimer_lib::platform::prefer_x11_backend();
+        partimer_lib::platform::avoid_vmwgfx_frame_stall();
+    }
     partimer_lib::run()
 }
